@@ -134,6 +134,7 @@ namespace dxvk {
     int                         m_x = 0;
     int                         m_y = 0;
     Com<IDXGISwapChain1>        m_target;
+    HWND                        m_alphaWindow = nullptr;
     UINT                        m_targetWidth  = 0;
     UINT                        m_targetHeight = 0;
     bool                        m_warnedScale  = false;
@@ -143,6 +144,8 @@ namespace dxvk {
     HRESULT PresentToTarget(UINT SyncInterval, UINT Flags);
 
     HRESULT UpdateTarget();
+
+    void ReleaseTarget();
 
     static DXGI_FORMAT TargetFormat(DXGI_FORMAT Format);
 
