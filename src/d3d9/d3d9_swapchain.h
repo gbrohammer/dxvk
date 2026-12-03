@@ -184,6 +184,10 @@ namespace dxvk {
 
     bool                      m_warnedAboutGDIFallback = false;
 
+    HWND                      m_flipModelWindow = nullptr;
+
+    void UpdateFlipModelMark();
+
     VkColorSpaceKHR           m_colorspace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
 
     Rc<hud::HudClientApiItem> m_apiHud;
