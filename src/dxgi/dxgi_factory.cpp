@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "dxgi_factory.h"
+#include "dxgi_composition.h"
 #include "dxgi_surface.h"
 #include "dxgi_swapchain.h"
 #include "dxgi_swapchain_dispatcher.h"
@@ -286,15 +287,41 @@ namespace dxvk {
           IDXGISwapChain1**     ppSwapChain) {
     InitReturnPtr(ppSwapChain);
 
-    if (!m_options->enableDummyCompositionSwapchain) {
-      Logger::err("DxgiFactory::CreateSwapChainForComposition: Not implemented");
+    if (m_options->enableDummyCompositionSwapchain) {
+      Logger::warn("DxgiFactory::CreateSwapChainForComposition: Creating dummy swap chain");
+
+      return CreateSwapChainBase(pDevice,
+        nullptr, pDesc, nullptr, pRestrictToOutput, ppSwapChain);
+    }
+
+    if (!ppSwapChain || !pDesc || !pDevice)
+      return DXGI_ERROR_INVALID_CALL;
+
+    // Composition swap chains are flip-model, stretched, single-sampled
+    if ((pDesc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL && pDesc->SwapEffect != DXGI_SWAP_EFFECT_FLIP_DISCARD)
+     || pDesc->Scaling != DXGI_SCALING_STRETCH || pDesc->SampleDesc.Count != 1
+     || pDesc->BufferCount < 2 || pDesc->BufferCount > DXGI_MAX_SWAP_CHAIN_BUFFERS
+     || !pDesc->Width || !pDesc->Height)
+      return DXGI_ERROR_INVALID_CALL;
+
+    if (!DxgiCompositionSwapChain::IsFormatSupported(pDesc->Format))
+      return DXGI_ERROR_INVALID_CALL;
+
+    Com<ID3D11Device> d3d11Device;
+
+    if (FAILED(pDevice->QueryInterface(__uuidof(ID3D11Device), reinterpret_cast<void**>(&d3d11Device)))) {
+      Logger::err("DxgiFactory::CreateSwapChainForComposition: Only Direct3D 11 devices are supported");
       return E_NOTIMPL;
     }
 
-    Logger::warn("DxgiFactory::CreateSwapChainForComposition: Creating dummy swap chain");
+    Com<DxgiCompositionSwapChain> swapChain = new DxgiCompositionSwapChain(this, d3d11Device.ptr(), pDesc);
+    HRESULT hr = swapChain->Initialize();
 
-    return CreateSwapChainBase(pDevice,
-      nullptr, pDesc, nullptr, pRestrictToOutput, ppSwapChain);
+    if (FAILED(hr))
+      return hr;
+
+    *ppSwapChain = swapChain.ref();
+    return S_OK;
   }
   
   
