@@ -7,6 +7,23 @@
 
 namespace dxvk {
 
+  /* Wine has no compositor: a child window's swap chain is copied into its top-level window at
+   * each present, and a window below another one copied its frames over it. On Windows a
+   * windowed D3DSWAPEFFECT_FLIPEX swap chain is a layer of the compositor, as DXGI's flip model
+   * is: stacked by window z-order above the windows' GDI and COPY content (checked with a probe on
+   * Windows 11). The window is marked for winex11 with the property DXGI uses, counted per swap
+   * chain on it. */
+  static const WCHAR FlipModelProp[] = L"__wine_dxgi_flip_model";
+
+  static void MarkFlipModel(HWND hWnd, int Change) {
+    INT_PTR count = INT_PTR(GetPropW(hWnd, FlipModelProp)) + Change;
+
+    if (count > 0)
+      SetPropW(hWnd, FlipModelProp, HANDLE(count));
+    else
+      RemovePropW(hWnd, FlipModelProp);
+  }
+
   static uint16_t MapGammaControlPoint(float x) {
     if (x < 0.0f) x = 0.0f;
     if (x > 1.0f) x = 1.0f;
@@ -41,6 +58,23 @@ namespace dxvk {
     // Apply initial window mode and fullscreen state
     if (!m_presentParams.Windowed && FAILED(EnterFullscreenMode(pPresentParams, pFullscreenDisplayMode)))
       throw DxvkError("D3D9: Failed to set initial fullscreen state");
+
+    UpdateFlipModelMark();
+  }
+
+
+  void D3D9SwapChainEx::UpdateFlipModelMark() {
+    HWND window = m_presentParams.Windowed && m_presentParams.SwapEffect == D3DSWAPEFFECT_FLIPEX
+      ? m_window : nullptr;
+
+    if (window == m_flipModelWindow)
+      return;
+
+    if (m_flipModelWindow)
+      MarkFlipModel(m_flipModelWindow, -1);
+    if (window)
+      MarkFlipModel(window, 1);
+    m_flipModelWindow = window;
   }
 
 
@@ -61,6 +95,9 @@ namespace dxvk {
     }
 
     DestroyBackBuffers();
+
+    if (m_flipModelWindow)
+      MarkFlipModel(m_flipModelWindow, -1);
 
     ResetWindowProc(m_window);
     RestoreDisplayMode(m_monitor);
@@ -669,6 +706,7 @@ namespace dxvk {
     }
 
     m_presentParams = *pPresentParams;
+    UpdateFlipModelMark();
 
     if (changeFullscreen)
       SetGammaRamp(0, &m_ramp);
