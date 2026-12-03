@@ -3,6 +3,20 @@
 
 namespace dxvk {
 
+  /* The window shows frames with premultiplied alpha (a visual over what is
+   * under it): marked for winex11, counted per swap chain on it. */
+  static const WCHAR PremultipliedProp[] = L"__wine_dxgi_premultiplied";
+
+  static void MarkPremultiplied(HWND hWnd, int Change) {
+    INT_PTR count = INT_PTR(GetPropW(hWnd, PremultipliedProp)) + Change;
+
+    if (count > 0)
+      SetPropW(hWnd, PremultipliedProp, HANDLE(count));
+    else
+      RemovePropW(hWnd, PremultipliedProp);
+  }
+
+
   DxgiCompositionSwapChain::DxgiCompositionSwapChain(
           DxgiFactory*                pFactory,
           ID3D11Device*               pDevice,
@@ -16,7 +30,7 @@ namespace dxvk {
 
 
   DxgiCompositionSwapChain::~DxgiCompositionSwapChain() {
-    m_target = nullptr;
+    ReleaseTarget();
 
     if (m_latencyEvent)
       CloseHandle(m_latencyEvent);
@@ -90,7 +104,7 @@ namespace dxvk {
 
     if (Window != m_window) {
       Logger::info(str::format("DXGI: Composition swap chain shown in window ", Window, " at ", X, ",", Y));
-      m_target = nullptr;
+      ReleaseTarget();
       m_targetWidth = m_targetHeight = 0;
     }
 
@@ -121,11 +135,21 @@ namespace dxvk {
   }
 
 
+  void DxgiCompositionSwapChain::ReleaseTarget() {
+    m_target = nullptr;
+
+    if (m_alphaWindow) {
+      MarkPremultiplied(m_alphaWindow, -1);
+      m_alphaWindow = nullptr;
+    }
+  }
+
+
   HRESULT DxgiCompositionSwapChain::UpdateTarget() {
     RECT rect = { };
 
     if (!m_window || !IsWindow(m_window) || !GetClientRect(m_window, &rect)) {
-      m_target = nullptr;
+      ReleaseTarget();
       return S_OK;
     }
 
@@ -136,6 +160,13 @@ namespace dxvk {
       return S_OK;
 
     if (!m_target) {
+      // Its frames have alpha: winex11 gives the window's Vulkan surface an
+      // X window with alpha and blends it over what is under the window
+      if (m_desc.AlphaMode == DXGI_ALPHA_MODE_PREMULTIPLIED) {
+        MarkPremultiplied(m_window, 1);
+        m_alphaWindow = m_window;
+      }
+
       DXGI_SWAP_CHAIN_DESC1 desc = { };
       desc.Width            = width;
       desc.Height           = height;
@@ -151,6 +182,7 @@ namespace dxvk {
 
       if (FAILED(hr)) {
         Logger::err(str::format("DXGI: Composition swap chain: Failed to create swap chain for window ", m_window, ": ", hr));
+        ReleaseTarget();
         return hr;
       }
 
@@ -491,7 +523,7 @@ namespace dxvk {
     m_sourceWidth = m_sourceHeight = 0;
 
     if (m_desc.Format != old.Format)
-      m_target = nullptr;
+      ReleaseTarget();
 
     HRESULT hr = CreateBuffer();
 
