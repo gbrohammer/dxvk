@@ -6,6 +6,7 @@
 #include "dxgi_interfaces.h"
 #include "dxgi_monitor.h"
 #include "dxgi_object.h"
+#include "dxgi_swapchain_media.h"
 
 #include "../d3d11/d3d11_interfaces.h"
 
@@ -217,6 +218,7 @@ namespace dxvk {
     uint32_t                        m_globalHDRStateSerial = 0;
 
     D3DDestructionNotifier          m_destructionNotifier;
+    DxgiSwapChainMedia              m_media = { this };
     
     HRESULT EnterFullscreenMode(
             IDXGIOutput1            *pTarget);

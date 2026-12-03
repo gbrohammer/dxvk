@@ -120,6 +120,11 @@ namespace dxvk {
       *ppvObject = ref(&m_destructionNotifier);
       return S_OK;
     }
+
+    if (riid == __uuidof(IDXGISwapChainMedia)) {
+      *ppvObject = ref(&m_media);
+      return S_OK;
+    }
     
     if (logQueryInterfaceError(__uuidof(IDXGISwapChain), riid)) {
       Logger::warn("DxgiSwapChain::QueryInterface: Unknown interface query");
