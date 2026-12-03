@@ -7,6 +7,27 @@
 #include <d3d12.h>
 
 namespace dxvk {
+
+  /* Wine has no compositor: a child window's swap chain is copied into its top-level window at
+   * each present, and a window below another one copied its frames over it. On Windows a
+   * flip-model swap chain is a layer of the compositor, stacked by window z-order above the
+   * windows' GDI and blt-model content: a lower window never draws over it, whatever its styles.
+   * The window is marked for winex11 with a property, counted per swap chain on it. */
+  static const WCHAR FlipModelProp[] = L"__wine_dxgi_flip_model";
+
+  static bool IsFlipModel(DXGI_SWAP_EFFECT Effect) {
+    return Effect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || Effect == DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  }
+
+  static void MarkFlipModel(HWND hWnd, int Change) {
+    INT_PTR count = INT_PTR(GetPropW(hWnd, FlipModelProp)) + Change;
+
+    if (count > 0)
+      SetPropW(hWnd, FlipModelProp, HANDLE(count));
+    else
+      RemovePropW(hWnd, FlipModelProp);
+  }
+
   
   DxgiSwapChain::DxgiSwapChain(
           DxgiFactory*                pFactory,
@@ -49,10 +70,19 @@ namespace dxvk {
     // Ensure that RGBA16 swap chains are scRGB if supported
     UpdateSourceSize(m_desc.Width, m_desc.Height);
     UpdateColorSpace(m_desc.Format, m_colorSpace);
+
+    Logger::info(str::format("DXGI: Swap chain for window ", m_window, ", swap effect ", uint32_t(m_desc.SwapEffect),
+      ", ", m_desc.Width, "x", m_desc.Height, ", alpha mode ", uint32_t(m_desc.AlphaMode)));
+
+    if (IsFlipModel(m_desc.SwapEffect))
+      MarkFlipModel(m_window, 1);
   }
   
   
   DxgiSwapChain::~DxgiSwapChain() {
+    if (IsFlipModel(m_desc.SwapEffect))
+      MarkFlipModel(m_window, -1);
+
     if (!m_descFs.Windowed)
       RestoreDisplayMode(m_monitor);
 
