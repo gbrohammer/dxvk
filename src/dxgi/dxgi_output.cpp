@@ -9,6 +9,7 @@
 
 #include "dxgi_adapter.h"
 #include "dxgi_factory.h"
+#include "dxgi_duplication.h"
 #include "dxgi_output.h"
 #include "dxgi_swapchain.h"
 
@@ -217,6 +218,26 @@ namespace dxvk {
   }
 
 
+  /* the monitor's orientation, as Windows reports it: identity for an upright one */
+  static DXGI_MODE_ROTATION GetMonitorRotation(HMONITOR hMonitor) {
+    WCHAR name[32];
+    DEVMODEW mode = { };
+    mode.dmSize = sizeof(mode);
+
+    if (!wsi::getDisplayName(hMonitor, name)
+     || !EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mode)
+     || !(mode.dmFields & DM_DISPLAYORIENTATION))
+      return DXGI_MODE_ROTATION_IDENTITY;
+
+    switch (mode.dmDisplayOrientation) {
+      case DMDO_90:  return DXGI_MODE_ROTATION_ROTATE90;
+      case DMDO_180: return DXGI_MODE_ROTATION_ROTATE180;
+      case DMDO_270: return DXGI_MODE_ROTATION_ROTATE270;
+      default:       return DXGI_MODE_ROTATION_IDENTITY;
+    }
+  }
+
+
   HRESULT STDMETHODCALLTYPE DxgiOutput::GetDesc1(
           DXGI_OUTPUT_DESC1*    pDesc) {
     if (pDesc == nullptr)
@@ -233,7 +254,7 @@ namespace dxvk {
     }
 
     pDesc->AttachedToDesktop     = 1;
-    pDesc->Rotation              = DXGI_MODE_ROTATION_UNSPECIFIED;
+    pDesc->Rotation              = GetMonitorRotation(m_monitor);
     pDesc->Monitor               = m_monitor;
     pDesc->BitsPerColor          = 10;
     // This should only return DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
@@ -496,7 +517,8 @@ namespace dxvk {
   HRESULT STDMETHODCALLTYPE DxgiOutput::DuplicateOutput(
           IUnknown*                 pDevice,
           IDXGIOutputDuplication**  ppOutputDuplication) {
-    return DuplicateOutput1(pDevice, 0, 0, nullptr, ppOutputDuplication);
+    const DXGI_FORMAT format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    return DuplicateOutput1(pDevice, 0, 1, &format, ppOutputDuplication);
   }
 
 
@@ -508,16 +530,47 @@ namespace dxvk {
           IDXGIOutputDuplication**  ppOutputDuplication) {
     InitReturnPtr(ppOutputDuplication);
 
-    if (!pDevice)
+    if (!pDevice || !ppOutputDuplication)
       return E_INVALIDARG;
-    
-    static bool s_errorShown = false;
 
-    if (!std::exchange(s_errorShown, true))
-      Logger::err("DxgiOutput::DuplicateOutput1: Not implemented");
-    
-    // At least return a valid error code
-    return DXGI_ERROR_UNSUPPORTED;
+    // the formats the application takes; the desktop is delivered as B8G8R8A8
+    if (!pSupportedFormats || !SupportedFormatsCount)
+      return E_INVALIDARG;
+
+    if (std::find(pSupportedFormats, pSupportedFormats + SupportedFormatsCount,
+                  DXGI_FORMAT_B8G8R8A8_UNORM) == pSupportedFormats + SupportedFormatsCount)
+      return DXGI_ERROR_UNSUPPORTED;
+
+    Com<ID3D11Device> device;
+
+    if (FAILED(pDevice->QueryInterface(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device))))
+      return DXGI_ERROR_UNSUPPORTED;
+
+    RECT rect = { };
+
+    if (!wsi::getDesktopCoordinates(m_monitor, &rect))
+      return DXGI_ERROR_UNSUPPORTED;
+
+    wsi::WsiMode mode = { };
+    wsi::getCurrentDisplayMode(m_monitor, &mode);
+
+    DXGI_OUTDUPL_DESC desc = { };
+    desc.ModeDesc.Width                   = rect.right - rect.left;
+    desc.ModeDesc.Height                  = rect.bottom - rect.top;
+    desc.ModeDesc.RefreshRate.Numerator   = mode.refreshRate.numerator;
+    desc.ModeDesc.RefreshRate.Denominator = mode.refreshRate.denominator;
+    desc.ModeDesc.Format                  = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.ModeDesc.ScanlineOrdering        = DXGI_MODE_SCANLINE_ORDER_PROGRESSIVE;
+    desc.ModeDesc.Scaling                 = DXGI_MODE_SCALING_CENTERED;
+    desc.Rotation                         = GetMonitorRotation(m_monitor);
+    desc.DesktopImageInSystemMemory       = FALSE;
+
+    // one duplication of an output a process, as on Windows
+    if (!DxgiOutputDuplication::Claim(m_monitor))
+      return E_INVALIDARG;
+
+    *ppOutputDuplication = ref(new DxgiOutputDuplication(this, m_monitor, device.ptr(), desc, rect));
+    return S_OK;
   }
 
 

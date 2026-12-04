@@ -12,6 +12,7 @@ dxgi_src = [
   'dxgi_surface.cpp',
   'dxgi_swapchain.cpp',
   'dxgi_composition.cpp',
+  'dxgi_duplication.cpp',
 ]
 
 dxgi_ld_args      = []
@@ -19,7 +20,7 @@ dxgi_link_depends = []
 dxgi_extra_dep    = []
 
 if platform == 'windows'
-  dxgi_extra_dep    += [ cpp.find_library('version') ]
+  dxgi_extra_dep    += [ cpp.find_library('version'), lib_gdi32 ]
 else
   dxgi_ld_args      += [ '-Wl,--version-script', join_paths(meson.current_source_dir(), 'dxgi.sym') ]
   dxgi_link_depends += files('dxgi.sym')
