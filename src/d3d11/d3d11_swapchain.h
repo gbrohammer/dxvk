@@ -159,10 +159,11 @@ namespace dxvk {
 
     double                    m_targetFrameRate = 0.0;
 
-    Rc<DxvkImageView> GetBackBufferView();
+    Rc<DxvkImageView> GetBackBufferView(bool Repeat);
 
     HRESULT PresentImage(
             UINT                      SyncInterval,
+            UINT                      PresentFlags,
       const DXGI_PRESENT_PARAMETERS*  pPresentParameters);
 
     void RotateBackBuffers(D3D11ImmediateContext* ctx);

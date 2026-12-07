@@ -482,8 +482,11 @@ namespace dxvk {
 
     std::lock_guard lock(m_mutex);
 
-    // Dirty rectangles and scrolling are hints: the whole buffer is shown
-    PresentToTarget(SyncInterval, PresentFlags);
+    // Dirty rectangles and scrolling are hints: the whole buffer is shown.
+    // DXGI_PRESENT_DO_NOT_SEQUENCE shows the last frame again, which the
+    // target still shows: the buffer may hold a frame being drawn.
+    if (!(PresentFlags & DXGI_PRESENT_DO_NOT_SEQUENCE))
+      PresentToTarget(SyncInterval, PresentFlags);
     m_presentCount += 1;
     m_presentThread = GetCurrentThreadId();
 
