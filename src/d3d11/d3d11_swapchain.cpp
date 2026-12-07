@@ -276,7 +276,7 @@ namespace dxvk {
     }
 
     try {
-      hr = PresentImage(SyncInterval, pPresentParameters);
+      hr = PresentImage(SyncInterval, PresentFlags, pPresentParameters);
     } catch (const DxvkError& e) {
       Logger::err(e.message());
       hr = E_FAIL;
@@ -421,8 +421,13 @@ namespace dxvk {
   }
 
 
-  Rc<DxvkImageView> D3D11SwapChain::GetBackBufferView() {
+  Rc<DxvkImageView> D3D11SwapChain::GetBackBufferView(bool Repeat) {
     Rc<DxvkImage> image = GetCommonTexture(m_backBuffers[0].ptr())->GetImage();
+
+    // The frame presented last: after the rotation that followed its
+    // present, it is in the last back buffer.
+    if (Repeat && m_backBuffers.size() > 1u)
+      image = GetCommonTexture(m_backBuffers.back().ptr())->GetImage();
 
     if (m_compositionBuffer)
       image = m_compositionBuffer;
@@ -443,6 +448,7 @@ namespace dxvk {
 
   HRESULT D3D11SwapChain::PresentImage(
             UINT                      SyncInterval,
+            UINT                      PresentFlags,
       const DXGI_PRESENT_PARAMETERS*  pPresentParameters) {
     // Flush pending rendering commands before
     auto immediateContext = m_parent->GetContext();
@@ -475,6 +481,15 @@ namespace dxvk {
     // on native, not 100% sure about the exact validation here.
     bool incrementalPresent = UseIncrementalPresent(pPresentParameters);
 
+    // DXGI_PRESENT_DO_NOT_SEQUENCE shows the frame presented last again and
+    // leaves the buffers as they are: the application keeps drawing into the
+    // same back buffer. Rotating here put a buffer the application never drew
+    // on screen every other present (Teams' screen share video).
+    bool repeat = (PresentFlags & DXGI_PRESENT_DO_NOT_SEQUENCE) != 0;
+
+    if (repeat)
+      incrementalPresent = false;
+
     bool sequential = m_desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL ||
                       m_desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
 
@@ -498,7 +513,7 @@ namespace dxvk {
 
         dirtyRects = NormalizeDirtyRects(pPresentParameters, bounds);
       }
-    } else {
+    } else if (!repeat) {
       // Nuke incremental present image out of existence to
       // save memory, also to pick the correct source image
       m_compositionBuffer = nullptr;
@@ -528,7 +543,7 @@ namespace dxvk {
       cBlitter        = m_blitter,
       cHud            = m_hud,
       cBackBuffer     = backBuffer->createView(viewInfo),
-      cSwapImage      = GetBackBufferView(),
+      cSwapImage      = GetBackBufferView(repeat),
       cSync           = sync,
       cPresenter      = m_presenter,
       cColorSpace     = m_colorSpace,
@@ -566,7 +581,7 @@ namespace dxvk {
         cDirtyRects.size(), cDirtyRects.data());
     });
 
-    if (m_backBuffers.size() > 1u)
+    if (m_backBuffers.size() > 1u && !repeat)
       RotateBackBuffers(immediateContext);
 
     immediateContext->FlushCsChunk();
