@@ -526,6 +526,23 @@ namespace dxvk {
     }
 
     /**
+     * \brief Stores the guard rectangle of a partner device
+     *
+     * Only recorded and reported back, as on Windows.
+     */
+    void SetGuardRect(BOOL Guarded, const RECT& Rect) {
+      m_guarded   = Guarded;
+      m_guardRect = Rect;
+    }
+
+    void GetGuardRect(BOOL* pGuarded, RECT* pRect) const {
+      if (pGuarded)
+        *pGuarded = m_guarded;
+      if (pRect)
+        *pRect = m_guardRect;
+    }
+
+    /**
      * \brief Sets debug name for texture
      *
      * Passes the given name to the backing image or buffer.
@@ -578,6 +595,8 @@ namespace dxvk {
     D3D11_RESOURCE_DIMENSION      m_dimension;
     D3D11_COMMON_TEXTURE_DESC     m_desc;
     D3D11_ON_12_RESOURCE_INFO     m_11on12;
+    BOOL                          m_guarded = FALSE;
+    RECT                          m_guardRect = { };
     D3D11_COMMON_TEXTURE_MAP_MODE m_mapMode;
     DXGI_USAGE                    m_dxgiUsage;
     VkFormat                      m_packedFormat;
