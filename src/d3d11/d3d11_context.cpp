@@ -353,6 +353,9 @@ namespace dxvk {
         srcExtent.depth  = pSrcBox->back -   pSrcBox->front;
       }
 
+      if (!ClipGuardedCopy(dstTexture, &dstLayers, dstOffset, srcTexture, srcOffset, srcExtent))
+        return;
+
       CopyImage(
         dstTexture, &dstLayers, dstOffset,
         srcTexture, &srcLayers, srcOffset,
@@ -406,10 +409,17 @@ namespace dxvk {
         VkImageSubresourceLayers dstLayers = { dstFormatInfo->aspectMask, i, 0, dstDesc->ArraySize };
         VkImageSubresourceLayers srcLayers = { srcFormatInfo->aspectMask, i, 0, srcDesc->ArraySize };
 
+        VkOffset3D dstOffset = { };
+        VkOffset3D srcOffset = { };
+        VkExtent3D extent = srcTexture->MipLevelExtent(i);
+
+        if (!ClipGuardedCopy(dstTexture, &dstLayers, dstOffset, srcTexture, srcOffset, extent))
+          continue;
+
         CopyImage(
-          dstTexture, &dstLayers, VkOffset3D(),
-          srcTexture, &srcLayers, VkOffset3D(),
-          srcTexture->MipLevelExtent(i));
+          dstTexture, &dstLayers, dstOffset,
+          srcTexture, &srcLayers, srcOffset,
+          extent);
       }
     }
   }
@@ -464,6 +474,17 @@ namespace dxvk {
       return;
 
     AddCost(GpuCostEstimate::Transfer);
+
+    RECT guard;
+
+    if (unlikely(rtv->GetImageView() != nullptr && GetResourceGuardArea(rtv->GetResourceNoRef(), &guard))) {
+      // Only the guarded area of the target takes the clear
+      D3D11_RECT rect = { guard.left, guard.top, guard.right, guard.bottom };
+
+      if (rect.right > rect.left && rect.bottom > rect.top)
+        ClearImageView(rtv->GetImageView(), ColorRGBA, &rect, 1);
+      return;
+    }
 
     DxvkAttachment attachment = {};
     attachment.view = rtv->GetImageView();
@@ -588,8 +609,17 @@ namespace dxvk {
       bool isZeroClearValue = !(clearValue.color.uint32[0] | clearValue.color.uint32[1]
                               | clearValue.color.uint32[2] | clearValue.color.uint32[3]);
 
+      VkOffset3D offset = { };
+      VkExtent3D extent = imageView->mipLevelExtent(0);
+      bool empty = false;
+
+      if (unlikely(ClipToGuardArea(uav->GetResourceNoRef(), offset, extent, &empty)) && empty)
+        return;
+
       EmitCs([
         cClearValue = clearValue,
+        cOffset     = offset,
+        cExtent     = extent,
         cDstView    = imageView,
         cDstFormat  = isZeroClearValue ? uavFormat : rawFormat
       ] (DxvkContext* ctx) {
@@ -615,8 +645,7 @@ namespace dxvk {
         }
 
         ctx->clearImageView(view,
-          VkOffset3D { 0, 0, 0 },
-          cDstView->mipLevelExtent(0),
+          cOffset, cExtent,
           VK_IMAGE_ASPECT_COLOR_BIT,
           cClearValue);
       });
@@ -664,13 +693,21 @@ namespace dxvk {
           cClearValue.color);
       });
     } else {
+      VkOffset3D offset = { };
+      VkExtent3D extent = imgView->mipLevelExtent(0);
+      bool empty = false;
+
+      if (unlikely(ClipToGuardArea(uav->GetResourceNoRef(), offset, extent, &empty)) && empty)
+        return;
+
       EmitCs([
         cClearValue = clearValue,
+        cOffset     = offset,
+        cExtent     = extent,
         cDstView    = std::move(imgView)
       ] (DxvkContext* ctx) {
         ctx->clearImageView(cDstView,
-          VkOffset3D { 0, 0, 0 },
-          cDstView->mipLevelExtent(0),
+          cOffset, cExtent,
           VK_IMAGE_ASPECT_COLOR_BIT,
           cClearValue);
       });
@@ -711,6 +748,27 @@ namespace dxvk {
     VkClearValue clearValue;
     clearValue.depthStencil.depth   = Depth;
     clearValue.depthStencil.stencil = Stencil;
+
+    VkOffset3D guardOffset = { };
+    VkExtent3D guardExtent = dsv->GetImageView()->mipLevelExtent(0);
+    bool guardEmpty = false;
+
+    if (unlikely(ClipToGuardArea(dsv->GetResourceNoRef(), guardOffset, guardExtent, &guardEmpty))) {
+      // Only the guarded area of the target takes the clear
+      if (guardEmpty)
+        return;
+
+      EmitCs([
+        cClearValue = clearValue,
+        cAspectMask = aspectMask,
+        cOffset     = guardOffset,
+        cExtent     = guardExtent,
+        cView       = dsv->GetImageView()
+      ] (DxvkContext* ctx) {
+        ctx->clearImageView(cView, cOffset, cExtent, cAspectMask, cClearValue);
+      });
+      return;
+    }
 
     DxvkAttachment attachment = {};
     attachment.view = dsv->GetImageView();
@@ -756,6 +814,33 @@ namespace dxvk {
     auto rtv = static_cast<D3D11RenderTargetView*>(qiRtv.ptr());
     auto uav = static_cast<D3D11UnorderedAccessView*>(qiUav.ptr());
     auto vov = static_cast<D3D11VideoProcessorOutputView*>(qiVov.ptr());
+
+    // A guarded texture only takes the clear inside its guard
+    ID3D11Resource* resource = dsv ? dsv->GetResourceNoRef()
+      : rtv ? rtv->GetResourceNoRef() : uav ? uav->GetResourceNoRef() : nullptr;
+    std::vector<D3D11_RECT> guardedRects;
+    RECT guard;
+
+    if (unlikely(GetResourceGuardArea(resource, &guard))) {
+      D3D11_RECT whole = { 0, 0, LONG(D3D11_VIEWPORT_BOUNDS_MAX), LONG(D3D11_VIEWPORT_BOUNDS_MAX) };
+
+      for (uint32_t i = 0; i < std::max(NumRects, 1u); i++) {
+        D3D11_RECT rect = NumRects ? pRect[i] : whole;
+        rect.left   = std::max(rect.left,   guard.left);
+        rect.top    = std::max(rect.top,    guard.top);
+        rect.right  = std::min(rect.right,  guard.right);
+        rect.bottom = std::min(rect.bottom, guard.bottom);
+
+        if (rect.right > rect.left && rect.bottom > rect.top)
+          guardedRects.push_back(rect);
+      }
+
+      if (guardedRects.empty())
+        return;
+
+      pRect = guardedRects.data();
+      NumRects = guardedRects.size();
+    }
 
     // Retrieve underlying resource view
     if (dsv) {
@@ -1035,6 +1120,8 @@ namespace dxvk {
     if (!ctrBuf.defined())
       return;
 
+    CheckGuardState();
+
     if (unlikely(HasDirtyGraphicsBindings()))
       ApplyDirtyGraphicsBindings();
 
@@ -1149,6 +1236,8 @@ namespace dxvk {
     D3D10DeviceLock lock = LockContext();
     SetDrawBuffers(pBufferForArgs, nullptr);
 
+    CheckGuardState();
+
     if (unlikely(HasDirtyGraphicsBindings()))
       ApplyDirtyGraphicsBindings();
 
@@ -1183,6 +1272,8 @@ namespace dxvk {
           UINT            AlignedByteOffsetForArgs) {
     D3D10DeviceLock lock = LockContext();
     SetDrawBuffers(pBufferForArgs, nullptr);
+
+    CheckGuardState();
 
     if (unlikely(HasDirtyGraphicsBindings()))
       ApplyDirtyGraphicsBindings();
@@ -3542,6 +3633,19 @@ namespace dxvk {
             uint32_t(std::max(sr.left, sr.right) - sr.left),
             uint32_t(std::max(sr.top, sr.bottom) - sr.top) };
         }
+
+        // A guarded render target takes no writes outside its guard
+        if (unlikely(m_guardActive)) {
+          int64_t x0 = std::max<int64_t>(dst->scissor.offset.x, m_guardArea.left);
+          int64_t y0 = std::max<int64_t>(dst->scissor.offset.y, m_guardArea.top);
+          int64_t x1 = std::min<int64_t>(int64_t(dst->scissor.offset.x) + dst->scissor.extent.width, m_guardArea.right);
+          int64_t y1 = std::min<int64_t>(int64_t(dst->scissor.offset.y) + dst->scissor.extent.height, m_guardArea.bottom);
+
+          dst->scissor.offset = VkOffset2D { int32_t(std::max<int64_t>(x0, 0)), int32_t(std::max<int64_t>(y0, 0)) };
+          dst->scissor.extent = VkExtent2D {
+            uint32_t(std::max<int64_t>(x1 - dst->scissor.offset.x, 0)),
+            uint32_t(std::max<int64_t>(y1 - dst->scissor.offset.y, 0)) };
+        }
       }
     } else {
       // The backend can't handle a viewport count of zero,
@@ -3557,6 +3661,8 @@ namespace dxvk {
   template<typename ContextType>
   void D3D11CommonContext<ContextType>::BatchDraw(
     const VkDrawIndirectCommand&            draw) {
+    CheckGuardState();
+
     if (unlikely(HasDirtyGraphicsBindings()))
       ApplyDirtyGraphicsBindings();
 
@@ -3582,6 +3688,8 @@ namespace dxvk {
   template<typename ContextType>
   void D3D11CommonContext<ContextType>::BatchDrawIndexed(
     const VkDrawIndexedIndirectCommand&     draw) {
+    CheckGuardState();
+
     if (unlikely(HasDirtyGraphicsBindings()))
       ApplyDirtyGraphicsBindings();
 
@@ -3745,6 +3853,209 @@ namespace dxvk {
     if (m_state.om.sampleCount != sampleCount) {
       m_state.om.sampleCount = sampleCount;
       ApplyRasterizerSampleCount();
+    }
+
+    UpdateGuardState();
+  }
+
+
+  template<typename ContextType>
+  void D3D11CommonContext<ContextType>::UpdateGuardState() {
+    uint32_t serial = m_parent->GetGuardSerial();
+
+    // Nothing was ever guarded on this device
+    if (likely(!serial && !m_guardActive))
+      return;
+
+    m_guardSerial = serial;
+
+    bool active = false;
+    RECT area = { 0, 0, LONG(D3D11_VIEWPORT_BOUNDS_MAX), LONG(D3D11_VIEWPORT_BOUNDS_MAX) };
+
+    auto addTarget = [&] (ID3D11Resource* pResource) {
+      RECT guard;
+
+      if (!GetResourceGuardArea(pResource, &guard))
+        return;
+
+      active = true;
+      area.left   = std::max(area.left,   guard.left);
+      area.top    = std::max(area.top,    guard.top);
+      area.right  = std::min(area.right,  guard.right);
+      area.bottom = std::min(area.bottom, guard.bottom);
+    };
+
+    for (uint32_t i = 0; i < m_state.om.rtvs.size(); i++) {
+      if (m_state.om.rtvs[i] != nullptr)
+        addTarget(m_state.om.rtvs[i]->GetResourceNoRef());
+    }
+
+    if (m_state.om.dsv != nullptr)
+      addTarget(m_state.om.dsv->GetResourceNoRef());
+
+    if (active == m_guardActive && (!active || !std::memcmp(&area, &m_guardArea, sizeof(area))))
+      return;
+
+    m_guardActive = active;
+    m_guardArea = area;
+    ApplyViewportState();
+  }
+
+
+  template<typename ContextType>
+  bool D3D11CommonContext<ContextType>::GetResourceGuardArea(
+          ID3D11Resource*                   pResource,
+          RECT*                             pRect) {
+    if (!pResource)
+      return false;
+
+    D3D11_RESOURCE_DIMENSION type = D3D11_RESOURCE_DIMENSION_UNKNOWN;
+    pResource->GetType(&type);
+
+    if (type != D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+      return false;
+
+    auto texture = GetCommonTexture(pResource);
+    return texture && texture->GetGuardArea(pRect);
+  }
+
+
+  template<typename ContextType>
+  bool D3D11CommonContext<ContextType>::ClipToGuardArea(
+          ID3D11Resource*                   pResource,
+          VkOffset3D&                       Offset,
+          VkExtent3D&                       Extent,
+          bool*                             pEmpty) {
+    RECT guard;
+    *pEmpty = false;
+
+    if (likely(!GetResourceGuardArea(pResource, &guard)))
+      return false;
+
+    int64_t x0 = std::max<int64_t>(Offset.x, guard.left);
+    int64_t y0 = std::max<int64_t>(Offset.y, guard.top);
+    int64_t x1 = std::min<int64_t>(int64_t(Offset.x) + Extent.width,  guard.right);
+    int64_t y1 = std::min<int64_t>(int64_t(Offset.y) + Extent.height, guard.bottom);
+
+    if (x1 <= x0 || y1 <= y0) {
+      *pEmpty = true;
+      return true;
+    }
+
+    Offset.x = int32_t(x0);
+    Offset.y = int32_t(y0);
+    Extent.width  = uint32_t(x1 - x0);
+    Extent.height = uint32_t(y1 - y0);
+    return true;
+  }
+
+
+  template<typename ContextType>
+  bool D3D11CommonContext<ContextType>::ClipGuardedCopy(
+          D3D11CommonTexture*               pDstTexture,
+    const VkImageSubresourceLayers*         pDstLayers,
+          VkOffset3D&                       DstOffset,
+          D3D11CommonTexture*               pSrcTexture,
+          VkOffset3D&                       SrcOffset,
+          VkExtent3D&                       SrcExtent) {
+    RECT dstGuard, srcGuard;
+    bool dstGuarded = pDstTexture->GetGuardArea(&dstGuard);
+    bool srcGuarded = pSrcTexture->GetGuardArea(&srcGuard);
+
+    if (likely(!dstGuarded && !srcGuarded))
+      return true;
+
+    // Guards are in texels; leave block-compressed and planar formats alone
+    auto dstFormatInfo = lookupFormatInfo(pDstTexture->GetPackedFormat());
+    auto srcFormatInfo = lookupFormatInfo(pSrcTexture->GetPackedFormat());
+
+    if (dstFormatInfo->blockSize.width != 1 || srcFormatInfo->blockSize.width != 1
+     || dstFormatInfo->flags.test(DxvkFormatFlag::MultiPlane)
+     || srcFormatInfo->flags.test(DxvkFormatFlag::MultiPlane))
+      return true;
+
+    // Writes outside the destination's guard are dropped
+    if (dstGuarded) {
+      int64_t x0 = std::max<int64_t>(DstOffset.x, dstGuard.left);
+      int64_t y0 = std::max<int64_t>(DstOffset.y, dstGuard.top);
+      int64_t x1 = std::min<int64_t>(int64_t(DstOffset.x) + SrcExtent.width,  dstGuard.right);
+      int64_t y1 = std::min<int64_t>(int64_t(DstOffset.y) + SrcExtent.height, dstGuard.bottom);
+
+      if (x1 <= x0 || y1 <= y0)
+        return false;
+
+      SrcOffset.x += int32_t(x0 - DstOffset.x);
+      SrcOffset.y += int32_t(y0 - DstOffset.y);
+      DstOffset.x = int32_t(x0);
+      DstOffset.y = int32_t(y0);
+      SrcExtent.width  = uint32_t(x1 - x0);
+      SrcExtent.height = uint32_t(y1 - y0);
+    }
+
+    // Texels read from outside the source's guard are zero
+    if (srcGuarded) {
+      int64_t x0 = std::max<int64_t>(SrcOffset.x, srcGuard.left);
+      int64_t y0 = std::max<int64_t>(SrcOffset.y, srcGuard.top);
+      int64_t x1 = std::min<int64_t>(int64_t(SrcOffset.x) + SrcExtent.width,  srcGuard.right);
+      int64_t y1 = std::min<int64_t>(int64_t(SrcOffset.y) + SrcExtent.height, srcGuard.bottom);
+
+      if (!(dstFormatInfo->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT))
+        return true;
+
+      if (x1 <= x0 || y1 <= y0) {
+        ZeroTextureRegion(pDstTexture, pDstLayers, DstOffset, SrcExtent);
+        return false;
+      }
+
+      int32_t ix0 = DstOffset.x + int32_t(x0 - SrcOffset.x);
+      int32_t iy0 = DstOffset.y + int32_t(y0 - SrcOffset.y);
+      int32_t ix1 = DstOffset.x + int32_t(x1 - SrcOffset.x);
+      int32_t iy1 = DstOffset.y + int32_t(y1 - SrcOffset.y);
+      int32_t rx1 = DstOffset.x + int32_t(SrcExtent.width);
+      int32_t ry1 = DstOffset.y + int32_t(SrcExtent.height);
+      uint32_t depth = SrcExtent.depth;
+
+      // Bands above, below, left and right of the readable area
+      if (iy0 > DstOffset.y)
+        ZeroTextureRegion(pDstTexture, pDstLayers, DstOffset, VkExtent3D { SrcExtent.width, uint32_t(iy0 - DstOffset.y), depth });
+      if (ry1 > iy1)
+        ZeroTextureRegion(pDstTexture, pDstLayers, VkOffset3D { DstOffset.x, iy1, DstOffset.z }, VkExtent3D { SrcExtent.width, uint32_t(ry1 - iy1), depth });
+      if (ix0 > DstOffset.x)
+        ZeroTextureRegion(pDstTexture, pDstLayers, VkOffset3D { DstOffset.x, iy0, DstOffset.z }, VkExtent3D { uint32_t(ix0 - DstOffset.x), uint32_t(iy1 - iy0), depth });
+      if (rx1 > ix1)
+        ZeroTextureRegion(pDstTexture, pDstLayers, VkOffset3D { ix1, iy0, DstOffset.z }, VkExtent3D { uint32_t(rx1 - ix1), uint32_t(iy1 - iy0), depth });
+
+      DstOffset.x = ix0;
+      DstOffset.y = iy0;
+      SrcOffset.x = int32_t(x0);
+      SrcOffset.y = int32_t(y0);
+      SrcExtent.width  = uint32_t(x1 - x0);
+      SrcExtent.height = uint32_t(y1 - y0);
+    }
+
+    return true;
+  }
+
+
+  template<typename ContextType>
+  void D3D11CommonContext<ContextType>::ZeroTextureRegion(
+          D3D11CommonTexture*               pTexture,
+    const VkImageSubresourceLayers*         pLayers,
+          VkOffset3D                        Offset,
+          VkExtent3D                        Extent) {
+    auto formatInfo = lookupFormatInfo(pTexture->GetPackedFormat());
+    VkDeviceSize size = VkDeviceSize(Extent.width) * Extent.height * Extent.depth * formatInfo->elementSize;
+
+    if (!size)
+      return;
+
+    for (uint32_t i = 0; i < pLayers->layerCount; i++) {
+      VkImageSubresource subresource = { pLayers->aspectMask, pLayers->mipLevel, pLayers->baseArrayLayer + i };
+
+      DxvkBufferSlice slice = AllocStagingBuffer(size);
+      std::memset(slice.mapPtr(0), 0, size);
+
+      UpdateImage(pTexture, &subresource, Offset, Extent, std::move(slice));
     }
   }
 
@@ -5846,6 +6157,40 @@ namespace dxvk {
         context->UpdateBuffer(bufferResource, offset, length, pSrcData);
     } else {
       D3D11CommonTexture* textureResource = GetCommonTexture(pDstResource);
+      D3D11_BOX guardedBox;
+      RECT guard;
+
+      if (unlikely(GetResourceGuardArea(pDstResource, &guard))
+       && DstSubresource < textureResource->CountSubresources()) {
+        // A guarded texture only takes the part inside its guard
+        auto formatInfo = lookupFormatInfo(textureResource->GetPackedFormat());
+
+        if (formatInfo->blockSize.width == 1 && formatInfo->blockSize.height == 1
+         && !formatInfo->flags.test(DxvkFormatFlag::MultiPlane)) {
+          VkImageSubresource subresource = textureResource->GetSubresourceFromIndex(formatInfo->aspectMask, DstSubresource);
+          VkExtent3D mipExtent = textureResource->MipLevelExtent(subresource.mipLevel);
+
+          guardedBox = pDstBox ? *pDstBox : D3D11_BOX { 0u, 0u, 0u, mipExtent.width, mipExtent.height, mipExtent.depth };
+
+          UINT left = std::max<LONG>(LONG(guardedBox.left), guard.left);
+          UINT top  = std::max<LONG>(LONG(guardedBox.top),  guard.top);
+          LONG right  = std::min<LONG>(LONG(guardedBox.right),  guard.right);
+          LONG bottom = std::min<LONG>(LONG(guardedBox.bottom), guard.bottom);
+
+          if (right <= LONG(left) || bottom <= LONG(top))
+            return;
+
+          pSrcData = reinterpret_cast<const char*>(pSrcData)
+            + size_t(top - guardedBox.top) * SrcRowPitch
+            + size_t(left - guardedBox.left) * formatInfo->elementSize;
+
+          guardedBox.left = left;
+          guardedBox.top = top;
+          guardedBox.right = UINT(right);
+          guardedBox.bottom = UINT(bottom);
+          pDstBox = &guardedBox;
+        }
+      }
 
       context->UpdateTexture(textureResource,
         DstSubresource, pDstBox, pSrcData, SrcRowPitch, SrcDepthPitch);

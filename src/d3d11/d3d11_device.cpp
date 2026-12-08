@@ -3533,8 +3533,7 @@ namespace dxvk {
     const D3D11_TEXTURE2D_DESC*         pDesc,
     const D3D11_SUBRESOURCE_DATA*       pInitialData,
           ID3D11Texture2D**             ppTexture) {
-    // Guard rectangles only tell the driver which texels may be read;
-    // a plain texture behaves the same for every caller.
+    // Windows guards plain textures the same way.
     return m_device->CreateTexture2D(pDesc, pInitialData, ppTexture);
   }
 
@@ -3542,22 +3541,28 @@ namespace dxvk {
   void STDMETHODCALLTYPE D3D11PartnerDevice::SetGuardRect(
           ID3D11Texture2D*              pTexture,
           RECT                          Rect) {
-    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
-      texture->SetGuardRect(TRUE, Rect);
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr) {
+      if (texture->SetGuardRect(TRUE, FALSE, Rect))
+        m_device->BumpGuardSerial();
+    }
   }
 
 
   void STDMETHODCALLTYPE D3D11PartnerDevice::SetEmptyGuardRect(
           ID3D11Texture2D*              pTexture) {
-    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
-      texture->SetGuardRect(FALSE, RECT { });
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr) {
+      if (texture->SetGuardRect(FALSE, TRUE, RECT { }))
+        m_device->BumpGuardSerial();
+    }
   }
 
 
   void STDMETHODCALLTYPE D3D11PartnerDevice::SetUnguarded(
           ID3D11Texture2D*              pTexture) {
-    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
-      texture->SetGuardRect(FALSE, RECT { });
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr) {
+      if (texture->SetGuardRect(FALSE, FALSE, RECT { }))
+        m_device->BumpGuardSerial();
+    }
   }
 
 

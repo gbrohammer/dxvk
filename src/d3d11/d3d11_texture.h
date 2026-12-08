@@ -528,11 +528,35 @@ namespace dxvk {
     /**
      * \brief Stores the guard rectangle of a partner device
      *
-     * Only recorded and reported back, as on Windows.
+     * While a texture is guarded, as on Windows, every write to
+     * it is clipped to the rectangle, an empty guard drops every
+     * write, and copies read zero outside the rectangle.
+     * \returns \c true if the guard changed
      */
-    void SetGuardRect(BOOL Guarded, const RECT& Rect) {
-      m_guarded   = Guarded;
-      m_guardRect = Rect;
+    bool SetGuardRect(BOOL Guarded, BOOL Empty, const RECT& Rect) {
+      bool changed = m_guarded != Guarded || m_guardEmpty != Empty
+        || std::memcmp(&m_guardRect, &Rect, sizeof(Rect));
+      m_guarded    = Guarded;
+      m_guardEmpty = Empty;
+      m_guardRect  = Rect;
+      return changed;
+    }
+
+    /**
+     * \brief Area a guarded texture accepts writes to
+     *
+     * \param [out] pRect The area, empty for an empty guard
+     * \returns \c true if the texture is guarded
+     */
+    bool GetGuardArea(RECT* pRect) const {
+      if (likely(!m_guarded && !m_guardEmpty))
+        return false;
+
+      if (m_guardEmpty)
+        *pRect = RECT { 0, 0, 0, 0 };
+      else
+        *pRect = m_guardRect;
+      return true;
     }
 
     void GetGuardRect(BOOL* pGuarded, RECT* pRect) const {
@@ -596,6 +620,7 @@ namespace dxvk {
     D3D11_COMMON_TEXTURE_DESC     m_desc;
     D3D11_ON_12_RESOURCE_INFO     m_11on12;
     BOOL                          m_guarded = FALSE;
+    BOOL                          m_guardEmpty = FALSE;
     RECT                          m_guardRect = { };
     D3D11_COMMON_TEXTURE_MAP_MODE m_mapMode;
     DXGI_USAGE                    m_dxgiUsage;
