@@ -47,6 +47,10 @@ namespace dxvk {
       return m_counterView != nullptr;
     }
 
+    ID3D11Resource* GetResourceNoRef() const {
+      return m_resource;
+    }
+
     D3D11_RESOURCE_DIMENSION GetResourceType() const {
       D3D11_RESOURCE_DIMENSION type;
       m_resource->GetType(&type);

@@ -469,6 +469,20 @@ namespace dxvk {
 
     bool Is11on12Device() const;
 
+    /**
+     * \brief Serial of the partner device's guard rectangles
+     *
+     * Changes whenever a texture's guard rectangle changes,
+     * so contexts know to re-clip their render targets.
+     */
+    uint32_t GetGuardSerial() const {
+      return m_guardSerial.load(std::memory_order_acquire);
+    }
+
+    void BumpGuardSerial() {
+      m_guardSerial.fetch_add(1u, std::memory_order_release);
+    }
+
     void LockBuffer(
       const Rc<DxvkBuffer>&           Buffer);
 
@@ -493,6 +507,8 @@ namespace dxvk {
   private:
     
     D3D11DXGIDevice*                m_container;
+
+    std::atomic<uint32_t>           m_guardSerial = { 0u };
 
     D3D_FEATURE_LEVEL               m_featureLevel;
     UINT                            m_featureFlags;

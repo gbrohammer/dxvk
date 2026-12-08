@@ -788,6 +788,10 @@ namespace dxvk {
     Rc<DxvkDevice>              m_device;
 
     D3D11ContextState           m_state;
+
+    uint32_t                    m_guardSerial = 0u;
+    bool                        m_guardActive = false;
+    RECT                        m_guardArea   = { };
     UINT                        m_flags;
 
     DxvkStagingBuffer           m_staging;
@@ -850,6 +854,43 @@ namespace dxvk {
     void ApplyRasterizerSampleCount();
 
     void ApplyViewportState();
+
+    /**
+     * \brief Re-clips rendering to guarded render targets
+     *
+     * Called before draws; only does work after a partner
+     * device changed a guard rectangle.
+     */
+    void CheckGuardState() {
+      if (unlikely(m_guardSerial != m_parent->GetGuardSerial()))
+        UpdateGuardState();
+    }
+
+    void UpdateGuardState();
+
+    static bool GetResourceGuardArea(
+            ID3D11Resource*                   pResource,
+            RECT*                             pRect);
+
+    static bool ClipToGuardArea(
+            ID3D11Resource*                   pResource,
+            VkOffset3D&                       Offset,
+            VkExtent3D&                       Extent,
+            bool*                             pEmpty);
+
+    bool ClipGuardedCopy(
+            D3D11CommonTexture*               pDstTexture,
+      const VkImageSubresourceLayers*         pDstLayers,
+            VkOffset3D&                       DstOffset,
+            D3D11CommonTexture*               pSrcTexture,
+            VkOffset3D&                       SrcOffset,
+            VkExtent3D&                       SrcExtent);
+
+    void ZeroTextureRegion(
+            D3D11CommonTexture*               pTexture,
+      const VkImageSubresourceLayers*         pLayers,
+            VkOffset3D                        Offset,
+            VkExtent3D                        Extent);
 
     void BatchDraw(
       const VkDrawIndirectCommand&            draw);
