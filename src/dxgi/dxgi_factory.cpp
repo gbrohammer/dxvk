@@ -136,6 +136,10 @@ namespace dxvk {
   
   
   DxgiFactory::~DxgiFactory() {
+#ifdef _WIN32
+    for (const auto& entry : m_adapterEvents)
+      CloseHandle(entry.duplicate);
+#endif
     g_dxgiOptions.release();
     g_dxvkInstance.release();
   }
@@ -536,15 +540,60 @@ namespace dxvk {
   HRESULT STDMETHODCALLTYPE DxgiFactory::RegisterAdaptersChangedEvent(
           HANDLE                hEvent,
           DWORD*                pdwCookie) {
-    Logger::err("DxgiFactory: RegisterAdaptersChangedEvent: Stub");
-    return E_NOTIMPL;
+    if (!hEvent || !pdwCookie)
+      return DXGI_ERROR_INVALID_CALL;
+
+    std::lock_guard<dxvk::mutex> lock(m_adapterEventMutex);
+
+    for (const auto& entry : m_adapterEvents) {
+      if (entry.event == hEvent)
+        return DXGI_ERROR_INVALID_CALL;
+    }
+
+    // The factory keeps its own handle to the event, as Windows does. The
+    // adapter list never changes here, so the event is never signaled.
+    HANDLE duplicate = hEvent;
+#ifdef _WIN32
+    if (!DuplicateHandle(GetCurrentProcess(), hEvent, GetCurrentProcess(),
+        &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
+      return E_OUTOFMEMORY;
+#endif
+
+    // Cookies are per factory, start at 1 and are reused once unregistered
+    DWORD cookie = 1;
+
+    for (bool taken = true; taken; ) {
+      taken = false;
+
+      for (const auto& entry : m_adapterEvents) {
+        if (entry.cookie == cookie) {
+          cookie += 1;
+          taken = true;
+        }
+      }
+    }
+
+    m_adapterEvents.push_back({ cookie, hEvent, duplicate });
+    *pdwCookie = cookie;
+    return S_OK;
   }
 
 
   HRESULT STDMETHODCALLTYPE DxgiFactory::UnregisterAdaptersChangedEvent(
           DWORD                 Cookie) {
-    Logger::err("DxgiFactory: UnregisterAdaptersChangedEvent: Stub");
-    return E_NOTIMPL;
+    std::lock_guard<dxvk::mutex> lock(m_adapterEventMutex);
+
+    for (auto i = m_adapterEvents.begin(); i != m_adapterEvents.end(); i++) {
+      if (i->cookie == Cookie) {
+#ifdef _WIN32
+        CloseHandle(i->duplicate);
+#endif
+        m_adapterEvents.erase(i);
+        return S_OK;
+      }
+    }
+
+    return DXGI_ERROR_NOT_FOUND;
   }
 
 

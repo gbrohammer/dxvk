@@ -205,6 +205,15 @@ namespace dxvk {
     UINT             m_flags;
     BOOL             m_monitorFallback;
 
+    struct AdaptersChangedEvent {
+      DWORD  cookie;
+      HANDLE event;
+      HANDLE duplicate;
+    };
+
+    dxvk::mutex                       m_adapterEventMutex;
+    std::vector<AdaptersChangedEvent> m_adapterEvents;
+
     D3DDestructionNotifier m_destructionNotifier;
       
 
