@@ -786,6 +786,144 @@ namespace dxvk {
 
 
   /**
+   * \brief Private partner device of the Windows D3D11 runtime
+   *
+   * Composition components use it for guard rectangles on
+   * textures; Windows' device exposes it on every device.
+   */
+  class D3D11PartnerDevice : public ID3D11PartnerDevice {
+
+  public:
+
+    D3D11PartnerDevice(
+            D3D11DXGIDevice*        pContainer,
+            D3D11Device*            pDevice);
+
+    ULONG STDMETHODCALLTYPE AddRef();
+
+    ULONG STDMETHODCALLTYPE Release();
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(
+            REFIID                        riid,
+            void**                        ppvObject);
+
+    HRESULT STDMETHODCALLTYPE BeginGuardRectangleSupport();
+
+    void STDMETHODCALLTYPE EndGuardRectangleSupport();
+
+    HRESULT STDMETHODCALLTYPE CreateGuardableTexture2D(
+      const D3D11_TEXTURE2D_DESC*         pDesc,
+      const D3D11_SUBRESOURCE_DATA*       pInitialData,
+            ID3D11Texture2D**             ppTexture);
+
+    void STDMETHODCALLTYPE SetGuardRect(
+            ID3D11Texture2D*              pTexture,
+            RECT                          Rect);
+
+    void STDMETHODCALLTYPE SetEmptyGuardRect(
+            ID3D11Texture2D*              pTexture);
+
+    void STDMETHODCALLTYPE SetUnguarded(
+            ID3D11Texture2D*              pTexture);
+
+    HRESULT STDMETHODCALLTYPE OfferResourcesInternal(
+            UINT                          NumResources,
+            IDXGIResource* const*         ppResources,
+            DXGI_OFFER_RESOURCE_PRIORITY  Priority,
+            UINT                          Flags);
+
+    HRESULT STDMETHODCALLTYPE ReclaimResourcesInternal(
+            UINT                          NumResources,
+            IDXGIResource* const*         ppResources,
+            DXGI_RECLAIM_RESOURCE_RESULTS* pResults);
+
+    UINT STDMETHODCALLTYPE GetPartnerCaps();
+
+    HRESULT STDMETHODCALLTYPE CreateCompositionBuffer(
+            UINT                          Width,
+            UINT                          Height,
+            DXGI_FORMAT                   Format,
+            BOOL                          Flag,
+            UINT                          Arg0,
+            UINT                          Arg1,
+            REFGUID                       riid,
+            void**                        ppBuffer,
+            void**                        ppOther);
+
+    HRESULT STDMETHODCALLTYPE PresentCompositionBuffers(
+            void*                         pToken,
+            IUnknown* const*              ppBuffers,
+            UINT                          NumBuffers);
+
+    void STDMETHODCALLTYPE GetGuardRect(
+            ID3D11Texture2D*              pTexture,
+            BOOL*                         pGuarded,
+            RECT*                         pRect);
+
+    HRESULT STDMETHODCALLTYPE CreateSynchronizedChannel(
+            IUnknown**                    ppChannel);
+
+    HRESULT STDMETHODCALLTYPE OpenSynchronizedChannel(
+            void*                         hChannel,
+            IUnknown**                    ppChannel);
+
+    HRESULT STDMETHODCALLTYPE PresentFlipManagerToken(
+            void*                         hManager,
+            UINT64                        Arg0,
+            UINT64                        Arg1,
+            UINT                          Arg2,
+            UINT                          Arg3,
+            IUnknown* const*              ppBuffers,
+            UINT                          NumBuffers);
+
+    HRESULT STDMETHODCALLTYPE CancelFlipManagerPresent(
+            LUID                          AdapterLuid,
+            UINT64                        Arg0,
+            UINT64                        Arg1);
+
+    HRESULT STDMETHODCALLTYPE EnableVariableRefreshForProcess();
+
+    HRESULT STDMETHODCALLTYPE FlushCompletedPresents(
+            LUID                          AdapterLuid,
+            void*                         pArg);
+
+  private:
+
+    D3D11DXGIDevice*  m_container;
+    D3D11Device*      m_device;
+
+  };
+
+
+  /**
+   * \brief Private WARP interface of the Windows D3D11 runtime
+   */
+  class D3D11WarpPrivate : public ID3D11WarpPrivateAPI {
+
+  public:
+
+    D3D11WarpPrivate(D3D11DXGIDevice* pContainer)
+    : m_container(pContainer) { }
+
+    ULONG STDMETHODCALLTYPE AddRef();
+
+    ULONG STDMETHODCALLTYPE Release();
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(
+            REFIID                        riid,
+            void**                        ppvObject);
+
+    HRESULT STDMETHODCALLTYPE WarpEscape(
+            void*                         pData);
+
+  private:
+
+    D3D11DXGIDevice*  m_container;
+
+  };
+
+
+  /**
    * \brief Nvidia Reflex interop
    */
   class D3D11ReflexDevice : public ID3DLowLatencyDevice {
@@ -1009,6 +1147,8 @@ namespace dxvk {
     D3D11VkInterop      m_d3d11Interop;
     D3D11VideoDevice    m_d3d11Video;
     D3D11ReflexDevice   m_d3d11Reflex;
+    D3D11PartnerDevice  m_d3d11Partner;
+    D3D11WarpPrivate    m_d3d11WarpPrivate;
     D3D11on12Device     m_d3d11on12;
     DXGIDXVKDevice      m_metaDevice;
     

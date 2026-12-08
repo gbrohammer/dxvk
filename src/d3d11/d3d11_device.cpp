@@ -3494,6 +3494,206 @@ namespace dxvk {
   }
 
 
+  D3D11PartnerDevice::D3D11PartnerDevice(
+          D3D11DXGIDevice*        pContainer,
+          D3D11Device*            pDevice)
+  : m_container(pContainer), m_device(pDevice) {
+
+  }
+
+
+  ULONG STDMETHODCALLTYPE D3D11PartnerDevice::AddRef() {
+    return m_container->AddRef();
+  }
+
+
+  ULONG STDMETHODCALLTYPE D3D11PartnerDevice::Release() {
+    return m_container->Release();
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::QueryInterface(
+          REFIID                        riid,
+          void**                        ppvObject) {
+    return m_container->QueryInterface(riid, ppvObject);
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::BeginGuardRectangleSupport() {
+    return S_OK;
+  }
+
+
+  void STDMETHODCALLTYPE D3D11PartnerDevice::EndGuardRectangleSupport() {
+
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::CreateGuardableTexture2D(
+    const D3D11_TEXTURE2D_DESC*         pDesc,
+    const D3D11_SUBRESOURCE_DATA*       pInitialData,
+          ID3D11Texture2D**             ppTexture) {
+    // Guard rectangles only tell the driver which texels may be read;
+    // a plain texture behaves the same for every caller.
+    return m_device->CreateTexture2D(pDesc, pInitialData, ppTexture);
+  }
+
+
+  void STDMETHODCALLTYPE D3D11PartnerDevice::SetGuardRect(
+          ID3D11Texture2D*              pTexture,
+          RECT                          Rect) {
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
+      texture->SetGuardRect(TRUE, Rect);
+  }
+
+
+  void STDMETHODCALLTYPE D3D11PartnerDevice::SetEmptyGuardRect(
+          ID3D11Texture2D*              pTexture) {
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
+      texture->SetGuardRect(FALSE, RECT { });
+  }
+
+
+  void STDMETHODCALLTYPE D3D11PartnerDevice::SetUnguarded(
+          ID3D11Texture2D*              pTexture) {
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
+      texture->SetGuardRect(FALSE, RECT { });
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::OfferResourcesInternal(
+          UINT                          NumResources,
+          IDXGIResource* const*         ppResources,
+          DXGI_OFFER_RESOURCE_PRIORITY  Priority,
+          UINT                          Flags) {
+    return m_container->OfferResources1(NumResources, ppResources, Priority, Flags);
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::ReclaimResourcesInternal(
+          UINT                          NumResources,
+          IDXGIResource* const*         ppResources,
+          DXGI_RECLAIM_RESOURCE_RESULTS* pResults) {
+    return m_container->ReclaimResources1(NumResources, ppResources, pResults);
+  }
+
+
+  UINT STDMETHODCALLTYPE D3D11PartnerDevice::GetPartnerCaps() {
+    // Windows reports 1 for hardware and WARP devices
+    return 1;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::CreateCompositionBuffer(
+          UINT                          Width,
+          UINT                          Height,
+          DXGI_FORMAT                   Format,
+          BOOL                          Flag,
+          UINT                          Arg0,
+          UINT                          Arg1,
+          REFGUID                       riid,
+          void**                        ppBuffer,
+          void**                        ppOther) {
+    Logger::warn(str::format("D3D11PartnerDevice::CreateCompositionBuffer: Not implemented (",
+      Width, "x", Height, ", format ", Format, ")"));
+    return E_NOTIMPL;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::PresentCompositionBuffers(
+          void*                         pToken,
+          IUnknown* const*              ppBuffers,
+          UINT                          NumBuffers) {
+    Logger::warn("D3D11PartnerDevice::PresentCompositionBuffers: Not implemented");
+    return E_NOTIMPL;
+  }
+
+
+  void STDMETHODCALLTYPE D3D11PartnerDevice::GetGuardRect(
+          ID3D11Texture2D*              pTexture,
+          BOOL*                         pGuarded,
+          RECT*                         pRect) {
+    if (auto texture = pTexture ? GetCommonTexture(pTexture) : nullptr)
+      texture->GetGuardRect(pGuarded, pRect);
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::CreateSynchronizedChannel(
+          IUnknown**                    ppChannel) {
+    Logger::warn("D3D11PartnerDevice::CreateSynchronizedChannel: Not implemented");
+    InitReturnPtr(ppChannel);
+    return E_NOTIMPL;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::OpenSynchronizedChannel(
+          void*                         hChannel,
+          IUnknown**                    ppChannel) {
+    Logger::warn("D3D11PartnerDevice::OpenSynchronizedChannel: Not implemented");
+    InitReturnPtr(ppChannel);
+    return E_NOTIMPL;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::PresentFlipManagerToken(
+          void*                         hManager,
+          UINT64                        Arg0,
+          UINT64                        Arg1,
+          UINT                          Arg2,
+          UINT                          Arg3,
+          IUnknown* const*              ppBuffers,
+          UINT                          NumBuffers) {
+    Logger::warn("D3D11PartnerDevice::PresentFlipManagerToken: Not implemented");
+    return E_NOTIMPL;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::CancelFlipManagerPresent(
+          LUID                          AdapterLuid,
+          UINT64                        Arg0,
+          UINT64                        Arg1) {
+    Logger::warn("D3D11PartnerDevice::CancelFlipManagerPresent: Not implemented");
+    return E_NOTIMPL;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::EnableVariableRefreshForProcess() {
+    return S_OK;
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11PartnerDevice::FlushCompletedPresents(
+          LUID                          AdapterLuid,
+          void*                         pArg) {
+    Logger::warn("D3D11PartnerDevice::FlushCompletedPresents: Not implemented");
+    return E_NOTIMPL;
+  }
+
+
+  ULONG STDMETHODCALLTYPE D3D11WarpPrivate::AddRef() {
+    return m_container->AddRef();
+  }
+
+
+  ULONG STDMETHODCALLTYPE D3D11WarpPrivate::Release() {
+    return m_container->Release();
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11WarpPrivate::QueryInterface(
+          REFIID                        riid,
+          void**                        ppvObject) {
+    return m_container->QueryInterface(riid, ppvObject);
+  }
+
+
+  HRESULT STDMETHODCALLTYPE D3D11WarpPrivate::WarpEscape(
+          void*                         pData) {
+    Logger::warn("D3D11WarpPrivate::WarpEscape: Not implemented");
+    return E_NOTIMPL;
+  }
+
+
   D3D11ReflexDevice::D3D11ReflexDevice(
           D3D11DXGIDevice*        pContainer,
           D3D11Device*            pDevice)
@@ -3787,6 +3987,8 @@ namespace dxvk {
     m_d3d11Interop  (this, &m_d3d11Device),
     m_d3d11Video    (this, &m_d3d11Device),
     m_d3d11Reflex   (this, &m_d3d11Device),
+    m_d3d11Partner  (this, &m_d3d11Device),
+    m_d3d11WarpPrivate(this),
     m_d3d11on12     (this, &m_d3d11Device, pD3D12Device, pD3D12Queue),
     m_metaDevice    (this),
     m_dxvkFactory   (this, &m_d3d11Device),
@@ -3862,6 +4064,16 @@ namespace dxvk {
 
     if (riid == __uuidof(ID3DLowLatencyDevice)) {
       *ppvObject = ref(&m_d3d11Reflex);
+      return S_OK;
+    }
+
+    if (riid == __uuidof(ID3D11PartnerDevice)) {
+      *ppvObject = ref(&m_d3d11Partner);
+      return S_OK;
+    }
+
+    if (riid == __uuidof(ID3D11WarpPrivateAPI)) {
+      *ppvObject = ref(&m_d3d11WarpPrivate);
       return S_OK;
     }
 
