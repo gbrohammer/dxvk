@@ -771,6 +771,10 @@ namespace dxvk {
     if (!pState)
       return;
 
+    // Swapping replaces the whole context state, so it must not run
+    // while another thread uses the context under multithread protection
+    D3D10DeviceLock lock = LockContext();
+
     // Clear dirty tracking here since all context state will be
     // re-applied anyway when the context state is swapped in again.
     ResetDirtyTracking();
