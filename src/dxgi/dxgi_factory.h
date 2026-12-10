@@ -195,6 +195,8 @@ namespace dxvk {
     }
 
     DXVK_VK_GLOBAL_HDR_STATE GlobalHDRState();
+
+    void NotifyOcclusionStatusChange();
     
   private:
     
@@ -213,6 +215,21 @@ namespace dxvk {
 
     dxvk::mutex                       m_adapterEventMutex;
     std::vector<AdaptersChangedEvent> m_adapterEvents;
+
+    struct OcclusionStatusEntry {
+      DWORD  cookie;
+      HANDLE event;
+      HANDLE duplicate;
+      HWND   window;
+      UINT   message;
+    };
+
+    dxvk::mutex                       m_occlusionMutex;
+    std::vector<OcclusionStatusEntry> m_occlusionEntries;
+
+    HRESULT AddOcclusionStatusEntry(
+            OcclusionStatusEntry  Entry,
+            DWORD*                pdwCookie);
 
     D3DDestructionNotifier m_destructionNotifier;
       

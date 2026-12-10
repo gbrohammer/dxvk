@@ -139,6 +139,10 @@ namespace dxvk {
 #ifdef _WIN32
     for (const auto& entry : m_adapterEvents)
       CloseHandle(entry.duplicate);
+    for (const auto& entry : m_occlusionEntries) {
+      if (entry.duplicate)
+        CloseHandle(entry.duplicate);
+    }
 #endif
     g_dxgiOptions.release();
     g_dxvkInstance.release();
@@ -469,8 +473,17 @@ namespace dxvk {
           HWND                  WindowHandle,
           UINT                  wMsg,
           DWORD*                pdwCookie) {
-    Logger::err("DxgiFactory::RegisterOcclusionStatusWindow: Not implemented");
-    return E_NOTIMPL;
+    if (!WindowHandle || !pdwCookie)
+      return DXGI_ERROR_INVALID_CALL;
+
+    HRESULT hr = AddOcclusionStatusEntry({ 0, nullptr, nullptr, WindowHandle, wMsg }, pdwCookie);
+
+    // As on Windows, the window gets the message once when it registers
+#ifdef _WIN32
+    if (SUCCEEDED(hr))
+      PostMessageW(WindowHandle, wMsg, 0, 0);
+#endif
+    return hr;
   }
   
   
@@ -494,8 +507,74 @@ namespace dxvk {
   HRESULT STDMETHODCALLTYPE DxgiFactory::RegisterOcclusionStatusEvent(
           HANDLE                hEvent,
           DWORD*                pdwCookie) {
-    Logger::err("DxgiFactory::RegisterOcclusionStatusEvent: Not implemented");
-    return E_NOTIMPL;
+    if (!hEvent || !pdwCookie)
+      return DXGI_ERROR_INVALID_CALL;
+
+    // The factory keeps its own handle to the event, as Windows does
+    HANDLE duplicate = hEvent;
+#ifdef _WIN32
+    if (!DuplicateHandle(GetCurrentProcess(), hEvent, GetCurrentProcess(),
+        &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
+      return DXGI_ERROR_INVALID_CALL;
+#endif
+
+    HRESULT hr = AddOcclusionStatusEntry({ 0, hEvent, duplicate, nullptr, 0 }, pdwCookie);
+
+#ifdef _WIN32
+    // As on Windows, the event is set once when it registers
+    if (SUCCEEDED(hr))
+      SetEvent(duplicate);
+    else
+      CloseHandle(duplicate);
+#endif
+    return hr;
+  }
+
+
+  HRESULT DxgiFactory::AddOcclusionStatusEntry(
+          OcclusionStatusEntry  Entry,
+          DWORD*                pdwCookie) {
+    std::lock_guard<dxvk::mutex> lock(m_occlusionMutex);
+
+    // An event can be registered once per factory
+    for (const auto& entry : m_occlusionEntries) {
+      if (Entry.event && entry.event == Entry.event)
+        return DXGI_ERROR_INVALID_CALL;
+    }
+
+    // Cookies are per factory, shared by events and windows, start at 1
+    // and are reused once unregistered
+    DWORD cookie = 1;
+
+    for (bool taken = true; taken; ) {
+      taken = false;
+
+      for (const auto& entry : m_occlusionEntries) {
+        if (entry.cookie == cookie) {
+          cookie += 1;
+          taken = true;
+        }
+      }
+    }
+
+    Entry.cookie = cookie;
+    m_occlusionEntries.push_back(Entry);
+    *pdwCookie = cookie;
+    return S_OK;
+  }
+
+
+  void DxgiFactory::NotifyOcclusionStatusChange() {
+    std::lock_guard<dxvk::mutex> lock(m_occlusionMutex);
+
+#ifdef _WIN32
+    for (const auto& entry : m_occlusionEntries) {
+      if (entry.duplicate)
+        SetEvent(entry.duplicate);
+      else
+        PostMessageW(entry.window, entry.message, 0, 0);
+    }
+#endif
   }
   
 
@@ -507,7 +586,18 @@ namespace dxvk {
   
   void STDMETHODCALLTYPE DxgiFactory::UnregisterOcclusionStatus(
           DWORD                 dwCookie) {
-    Logger::err("DxgiFactory::UnregisterOcclusionStatus: Not implemented");
+    std::lock_guard<dxvk::mutex> lock(m_occlusionMutex);
+
+    for (auto i = m_occlusionEntries.begin(); i != m_occlusionEntries.end(); i++) {
+      if (i->cookie == dwCookie) {
+#ifdef _WIN32
+        if (i->duplicate)
+          CloseHandle(i->duplicate);
+#endif
+        m_occlusionEntries.erase(i);
+        return;
+      }
+    }
   }
 
 
