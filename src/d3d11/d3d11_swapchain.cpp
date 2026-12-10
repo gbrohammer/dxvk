@@ -469,8 +469,13 @@ namespace dxvk {
     if (status < 0)
       return E_FAIL;
 
-    if (status == VK_NOT_READY)
-      return DXGI_STATUS_OCCLUDED;
+    // Nothing to present to, e.g. while the window is minimized. Windows
+    // takes a flip model swap chain's frame without showing it
+    if (status == VK_NOT_READY) {
+      bool flip = m_desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL ||
+                  m_desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD;
+      return flip ? S_OK : DXGI_STATUS_OCCLUDED;
+    }
 
     VkExtent2D dstSize = { backBuffer->info().extent.width, backBuffer->info().extent.height };
 
