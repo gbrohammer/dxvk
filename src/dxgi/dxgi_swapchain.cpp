@@ -430,8 +430,10 @@ namespace dxvk {
         ReleaseMonitorData();
       }
       if (occluded) {
-        if (!(PresentFlags & DXGI_PRESENT_TEST))
+        if (!(PresentFlags & DXGI_PRESENT_TEST)) {
           SetFullscreenState(FALSE, nullptr);
+          m_factory->NotifyOcclusionStatusChange();
+        }
         hr = DXGI_STATUS_OCCLUDED;
       }
     }
