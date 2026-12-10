@@ -1,3 +1,6 @@
+#include <algorithm>
+#include <vector>
+
 #include "dxgi_composition.h"
 #include "dxgi_factory.h"
 
@@ -137,6 +140,7 @@ namespace dxvk {
 
   void DxgiCompositionSwapChain::ReleaseTarget() {
     m_target = nullptr;
+    m_lastPlacement[0] = -1;
 
     if (m_alphaWindow) {
       MarkPremultiplied(m_alphaWindow, -1);
@@ -175,7 +179,7 @@ namespace dxvk {
       desc.BufferUsage      = DXGI_USAGE_RENDER_TARGET_OUTPUT;
       desc.BufferCount      = 2;
       desc.Scaling          = DXGI_SCALING_STRETCH;
-      desc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+      desc.SwapEffect       = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
       desc.AlphaMode        = DXGI_ALPHA_MODE_IGNORE;
 
       HRESULT hr = m_factory->CreateSwapChainForHwnd(m_device.ptr(), m_window, &desc, nullptr, nullptr, &m_target);
@@ -194,6 +198,8 @@ namespace dxvk {
       if (FAILED(hr))
         return hr;
 
+      m_lastPlacement[0] = -1;
+
       m_targetWidth  = width;
       m_targetHeight = height;
     }
@@ -202,7 +208,8 @@ namespace dxvk {
   }
 
 
-  HRESULT DxgiCompositionSwapChain::PresentToTarget(UINT SyncInterval, UINT Flags) {
+  HRESULT DxgiCompositionSwapChain::PresentToTarget(UINT SyncInterval, UINT Flags,
+      const DXGI_PRESENT_PARAMETERS* pPresentParameters) {
     if (FAILED(UpdateTarget()) || !m_target || !m_buffer)
       return S_OK;
 
@@ -249,7 +256,40 @@ namespace dxvk {
       context->CopySubresourceRegion(target.ptr(), 0, UINT(dstX), UINT(dstY), 0, m_buffer.ptr(), 0, &box);
 
     target = nullptr;
-    return m_target->Present(SyncInterval, Flags & ~(DXGI_PRESENT_RESTART | DXGI_PRESENT_DO_NOT_WAIT));
+
+    // The frame's dirty rectangles, where it is in the target, tell the target
+    // what changed, when the frame is put there as the last one was: the
+    // window system then takes only those parts again.
+    const int placement[6] = { int(box.left), int(box.top), int(box.right), int(box.bottom), dstX, dstY };
+    bool samePlacement = covers && std::equal(placement, placement + 6, m_lastPlacement);
+    std::copy(placement, placement + 6, m_lastPlacement);
+
+    UINT flags = Flags & ~(DXGI_PRESENT_RESTART | DXGI_PRESENT_DO_NOT_WAIT);
+
+    if (samePlacement && pPresentParameters && pPresentParameters->DirtyRectsCount
+     && pPresentParameters->pDirtyRects && !pPresentParameters->pScrollRect) {
+      std::vector<RECT> rects;
+
+      for (UINT i = 0; i < pPresentParameters->DirtyRectsCount; i++) {
+        RECT r = pPresentParameters->pDirtyRects[i];
+        r.left   = std::max<LONG>(r.left   - LONG(box.left) + dstX, 0);
+        r.top    = std::max<LONG>(r.top    - LONG(box.top)  + dstY, 0);
+        r.right  = std::min<LONG>(r.right  - LONG(box.left) + dstX, LONG(m_targetWidth));
+        r.bottom = std::min<LONG>(r.bottom - LONG(box.top)  + dstY, LONG(m_targetHeight));
+
+        if (r.left < r.right && r.top < r.bottom)
+          rects.push_back(r);
+      }
+
+      if (!rects.empty()) {
+        DXGI_PRESENT_PARAMETERS params = { };
+        params.DirtyRectsCount = UINT(rects.size());
+        params.pDirtyRects = rects.data();
+        return m_target->Present1(SyncInterval, flags, &params);
+      }
+    }
+
+    return m_target->Present(SyncInterval, flags);
   }
 
 
@@ -482,11 +522,11 @@ namespace dxvk {
 
     std::lock_guard lock(m_mutex);
 
-    // Dirty rectangles and scrolling are hints: the whole buffer is shown.
+    // The whole buffer is shown; dirty rectangles say what changed.
     // DXGI_PRESENT_DO_NOT_SEQUENCE shows the last frame again, which the
     // target still shows: the buffer may hold a frame being drawn.
     if (!(PresentFlags & DXGI_PRESENT_DO_NOT_SEQUENCE))
-      PresentToTarget(SyncInterval, PresentFlags);
+      PresentToTarget(SyncInterval, PresentFlags, pPresentParameters);
     m_presentCount += 1;
     m_presentThread = GetCurrentThreadId();
 
