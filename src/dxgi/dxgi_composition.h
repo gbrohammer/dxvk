@@ -138,10 +138,14 @@ namespace dxvk {
     UINT                        m_targetWidth  = 0;
     UINT                        m_targetHeight = 0;
     bool                        m_warnedScale  = false;
+    // Where the last frame was put into the target (box corner and size,
+    // destination): a frame put the same way may name what changed
+    int                         m_lastPlacement[6] = { -1, -1, -1, -1, -1, -1 };
 
     HRESULT CreateBuffer();
 
-    HRESULT PresentToTarget(UINT SyncInterval, UINT Flags);
+    HRESULT PresentToTarget(UINT SyncInterval, UINT Flags,
+      const DXGI_PRESENT_PARAMETERS* pPresentParameters = nullptr);
 
     HRESULT UpdateTarget();
 
