@@ -64,6 +64,17 @@ namespace dxvk {
         return S_OK;
       }
 
+      // Their IUnknown is that of the swap chain the program has
+      if (riid == __uuidof(IDXGISwapChainMedia)) {
+        *ppvObject = ref(&m_media);
+        return S_OK;
+      }
+
+      if (riid == __uuidof(IDXGIVkSwapChainPartner)) {
+        *ppvObject = ref(&m_partner);
+        return S_OK;
+      }
+
       if (logQueryInterfaceError(__uuidof(IDXGISwapChain), riid)) {
         Logger::warn("DxgiSwapChainDispatcher::QueryInterface: Unknown interface query");
         Logger::warn(str::format(riid));
@@ -346,6 +357,8 @@ namespace dxvk {
     IUnknown* m_device;
 
     IDXGISwapChain4* m_dispatch;
+    DxgiSwapChainMedia    m_media = { this };
+    DxgiSwapChainPartner  m_partner = { this };
 
   };
 

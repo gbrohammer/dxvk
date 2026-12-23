@@ -12,6 +12,7 @@ dxgi_src = [
   'dxgi_surface.cpp',
   'dxgi_swapchain.cpp',
   'dxgi_composition.cpp',
+  'dxgi_composition_surface.cpp',
   'dxgi_duplication.cpp',
 ]
 
