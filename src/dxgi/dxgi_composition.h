@@ -4,6 +4,8 @@
 
 #include "dxgi_object.h"
 #include "dxgi_swapchain_media.h"
+#include "dxgi_swapchain_partner.h"
+#include "dxgi_composition_surface.h"
 
 #include "../util/thread.h"
 
@@ -51,6 +53,17 @@ namespace dxvk {
       DxgiCompositionSwapChain* m_parent;
     };
 
+    class PartnerInterface : public DxgiSwapChainPartner {
+    public:
+      PartnerInterface(DxgiCompositionSwapChain* pParent)
+      : DxgiSwapChainPartner(pParent), m_chain(pParent) { }
+      HRESULT STDMETHODCALLTYPE GetSurfaceHandle(HANDLE* pHandle) {
+        return m_chain->GetSurfaceHandle(pHandle);
+      }
+    private:
+      DxgiCompositionSwapChain* m_chain;
+    };
+
   public:
 
     DxgiCompositionSwapChain(
@@ -65,6 +78,8 @@ namespace dxvk {
     static bool IsFormatSupported(DXGI_FORMAT Format);
 
     HRESULT SetTarget(HWND Window, int X, int Y);
+
+    HRESULT GetSurfaceHandle(HANDLE* pHandle);
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObject) final;
     HRESULT STDMETHODCALLTYPE GetParent(REFIID riid, void** ppParent) final;
@@ -117,6 +132,10 @@ namespace dxvk {
     DXGI_SWAP_CHAIN_DESC1       m_desc;
     WineInterface               m_wine;
     DxgiSwapChainMedia          m_media = { this };
+    PartnerInterface            m_partner = { this };
+
+    // The surface handle, once one was asked for
+    std::unique_ptr<DxgiCompositionSurface> m_surface;
 
     Com<ID3D11Texture2D>        m_buffer;
     UINT                        m_sourceWidth  = 0;
@@ -148,6 +167,11 @@ namespace dxvk {
       const DXGI_PRESENT_PARAMETERS* pPresentParameters = nullptr);
 
     HRESULT UpdateTarget();
+
+    void PresentToSurface();
+
+    template<typename Fn>
+    void ShowLastFrame(const Fn& Show);
 
     void ReleaseTarget();
 

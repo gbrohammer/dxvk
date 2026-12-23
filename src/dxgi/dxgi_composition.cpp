@@ -119,22 +119,74 @@ namespace dxvk {
     // immediate context may be used here on the thread that presents (dcomp is
     // committed there by Chromium and most programs), or when it is protected;
     // otherwise the frame is shown at the next present.
-    if (changed && m_presentCount) {
-      Com<ID3D11DeviceContext> context;
-      Com<ID3D11Multithread> multithread;
-      m_device->GetImmediateContext(&context);
-
-      if (GetCurrentThreadId() == m_presentThread)
-        PresentToTarget(0, 0);
-      else if (SUCCEEDED(context->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&multithread)))
-       && multithread->GetMultithreadProtected()) {
-        multithread->Enter();
-        PresentToTarget(0, 0);
-        multithread->Leave();
-      }
-    }
+    if (changed)
+      ShowLastFrame([this] { PresentToTarget(0, 0); });
 
     return S_OK;
+  }
+
+
+  template<typename Fn>
+  void DxgiCompositionSwapChain::ShowLastFrame(const Fn& Show) {
+    if (!m_presentCount)
+      return;
+
+    Com<ID3D11DeviceContext> context;
+    Com<ID3D11Multithread> multithread;
+    m_device->GetImmediateContext(&context);
+
+    if (GetCurrentThreadId() == m_presentThread)
+      Show();
+    else if (SUCCEEDED(context->QueryInterface(__uuidof(ID3D11Multithread), reinterpret_cast<void**>(&multithread)))
+     && multithread->GetMultithreadProtected()) {
+      multithread->Enter();
+      Show();
+      multithread->Leave();
+    }
+  }
+
+
+  HRESULT DxgiCompositionSwapChain::GetSurfaceHandle(HANDLE* pHandle) {
+    if (!pHandle)
+      return E_INVALIDARG;
+
+    std::lock_guard lock(m_mutex);
+
+    if (!m_surface) {
+      auto surface = std::make_unique<DxgiCompositionSurface>(m_device.ptr());
+      HRESULT hr = surface->Initialize();
+
+      if (FAILED(hr)) {
+        Logger::err(str::format("DXGI: Composition swap chain: No surface handle: ", hr));
+        return hr;
+      }
+
+      m_surface = std::move(surface);
+      Logger::info("DXGI: Composition swap chain shown through its surface handle");
+      ShowLastFrame([this] { PresentToSurface(); });
+    }
+
+    *pHandle = m_surface->GetHandle();
+    return S_OK;
+  }
+
+
+  void DxgiCompositionSwapChain::PresentToSurface() {
+    if (!m_buffer)
+      return;
+
+    UINT width  = m_sourceWidth  ? m_sourceWidth  : m_desc.Width;
+    UINT height = m_sourceHeight ? m_sourceHeight : m_desc.Height;
+
+    // The source region is stretched to the size of the buffers, then the matrix applies
+    DxgiCompositionSurface::Placement placement;
+    placement.scaleX  = m_matrix._11 * FLOAT(m_desc.Width)  / FLOAT(width);
+    placement.scaleY  = m_matrix._22 * FLOAT(m_desc.Height) / FLOAT(height);
+    placement.offsetX = m_matrix._31;
+    placement.offsetY = m_matrix._32;
+
+    m_surface->Present(m_buffer.ptr(), width, height,
+      m_desc.AlphaMode != DXGI_ALPHA_MODE_PREMULTIPLIED, placement);
   }
 
 
@@ -319,6 +371,11 @@ namespace dxvk {
 
     if (riid == __uuidof(IDXGISwapChainMedia)) {
       *ppvObject = ref(&m_media);
+      return S_OK;
+    }
+
+    if (riid == __uuidof(IDXGIVkSwapChainPartner)) {
+      *ppvObject = ref(&m_partner);
       return S_OK;
     }
 
@@ -525,8 +582,18 @@ namespace dxvk {
     // The whole buffer is shown; dirty rectangles say what changed.
     // DXGI_PRESENT_DO_NOT_SEQUENCE shows the last frame again, which the
     // target still shows: the buffer may hold a frame being drawn.
-    if (!(PresentFlags & DXGI_PRESENT_DO_NOT_SEQUENCE))
+    if (!(PresentFlags & DXGI_PRESENT_DO_NOT_SEQUENCE)) {
       PresentToTarget(SyncInterval, PresentFlags, pPresentParameters);
+
+      if (m_surface) {
+        PresentToSurface();
+
+        // A window's swap chain waits for the display, a surface handle does not
+        if (!m_target)
+          m_surface->Pace(SyncInterval);
+      }
+    }
+
     m_presentCount += 1;
     m_presentThread = GetCurrentThreadId();
 

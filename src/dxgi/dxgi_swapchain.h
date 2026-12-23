@@ -7,6 +7,7 @@
 #include "dxgi_monitor.h"
 #include "dxgi_object.h"
 #include "dxgi_swapchain_media.h"
+#include "dxgi_swapchain_partner.h"
 
 #include "../d3d11/d3d11_interfaces.h"
 
