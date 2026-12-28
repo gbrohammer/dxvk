@@ -8,6 +8,7 @@
 #include "dxgi_composition_surface.h"
 
 #include "../util/thread.h"
+#include "dxgi_interfaces.h"
 
 /* wine-sg's dcomp.dll tells a composition swap chain where its visual is shown when the
  * visual tree is committed: the window its DirectComposition target is bound to, and the
@@ -153,6 +154,7 @@ namespace dxvk {
     int                         m_x = 0;
     int                         m_y = 0;
     Com<IDXGISwapChain1>        m_target;
+    Com<IDXGIVkSwapChain4>      m_targetPresenter;
     HWND                        m_alphaWindow = nullptr;
     UINT                        m_targetWidth  = 0;
     UINT                        m_targetHeight = 0;

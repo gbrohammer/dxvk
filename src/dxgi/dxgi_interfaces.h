@@ -155,6 +155,27 @@ IDXGIVkSwapChain3 : public IDXGIVkSwapChain2 {
 
 
 /**
+ * \brief Private DXGI presenter
+ *
+ * Allows a composition swap chain to present its own buffer.
+ */
+MIDL_INTERFACE("5b0f3c56-9a3b-4c8e-8c5e-2f1d7a90b7e4")
+IDXGIVkSwapChain4 : public IDXGIVkSwapChain3 {
+  /**
+   * \brief Sets texture to present
+   *
+   * The next call to \c Present will use the given texture instead of
+   * the current back buffer, and leave the back buffers as they are.
+   * Its size must match that of the swap chain, and it must hold the
+   * complete frame even if dirty rectangles are given.
+   * \param [in] pTexture The \c ID3D11Texture2D to present
+   */
+  virtual HRESULT STDMETHODCALLTYPE SetPresentSource(
+          IUnknown*                 pTexture) = 0;
+};
+
+
+/**
  * \brief Private DXGI presenter factory
  */
 MIDL_INTERFACE("e7d6c3ca-23a0-4e08-9f2f-ea5231df6633")
@@ -539,5 +560,6 @@ __CRT_UUID_DECL(IDXGIVkSwapChain,          0xe4a9059e,0xb569,0x46ab,0x8d,0xe7,0x
 __CRT_UUID_DECL(IDXGIVkSwapChain1,         0x785326d4,0xb77b,0x4826,0xae,0x70,0x8d,0x08,0x30,0x8e,0xe6,0xd1);
 __CRT_UUID_DECL(IDXGIVkSwapChain2,         0xaed91093,0xe02e,0x458c,0xbd,0xef,0xa9,0x7d,0xa1,0xa7,0xe6,0xd2);
 __CRT_UUID_DECL(IDXGIVkSwapChain3,         0xfa25651a,0xae62,0x4ddd,0x90,0x86,0x29,0xea,0x31,0x44,0x82,0x0a);
+__CRT_UUID_DECL(IDXGIVkSwapChain4,         0x5b0f3c56,0x9a3b,0x4c8e,0x8c,0x5e,0x2f,0x1d,0x7a,0x90,0xb7,0xe4);
 __CRT_UUID_DECL(IDXGIVkSwapChainFactory,   0xe7d6c3ca,0x23a0,0x4e08,0x9f,0x2f,0xea,0x52,0x31,0xdf,0x66,0x33);
 #endif
