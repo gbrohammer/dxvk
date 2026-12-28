@@ -222,6 +222,8 @@ namespace dxvk {
 
     DxvkResourceDescriptorRange* m_currentRange = nullptr;
 
+    VkDeviceSize          m_nextHeapSize = 1ull << 20;
+
     DxvkResourceDescriptorRange* addRanges();
 
     Rc<DxvkBuffer> createBuffer(VkDeviceSize baseSize);

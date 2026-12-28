@@ -71,14 +71,18 @@ namespace dxvk {
   DxvkResourceDescriptorRange* DxvkResourceDescriptorHeap::addRanges() {
     // Use a fixed heap size regardless of descriptor size. This avoids
     // creating unnecessarily large buffers in simple apps on devices
-    // that have pathologically large descriptors.
+    // that have pathologically large descriptors. Start with a small heap
+    // since many devices never use more than a few kB of descriptors, and
+    // double the size with each additional heap.
     constexpr VkDeviceSize MaxHeapSize = env::is32BitHostPlatform() ? (4ull << 20) : (8ull << 20);
     constexpr VkDeviceSize SliceCount = 8u;
 
     // Check selected heap size against device capabilities. If the device
     // gives us indices in place of real descriptors, we might only get a
     // smaller maximum supported size as well.
-    VkDeviceSize deviceHeapSize = MaxHeapSize;
+    VkDeviceSize deviceHeapSize = std::min(MaxHeapSize, m_nextHeapSize);
+    m_nextHeapSize = std::min(MaxHeapSize, m_nextHeapSize * 2u);
+
     VkDeviceSize deviceDescriptorAlignment = m_device->getDescriptorProperties().getDescriptorSetAlignment();
 
     if (m_device->canUseDescriptorHeap()) {
@@ -90,7 +94,7 @@ namespace dxvk {
       deviceHeapSize = std::min(deviceHeapSize, m_device->properties().extDescriptorBuffer.maxResourceDescriptorBufferRange);
 
     // Ensure that the selected slice size meets all alignment requirements.
-    VkDeviceSize sliceSize = std::min(MaxHeapSize, deviceHeapSize) / SliceCount;
+    VkDeviceSize sliceSize = deviceHeapSize / SliceCount;
     sliceSize &= ~(deviceDescriptorAlignment - 1u);
 
     // Create buffer and add ranges all using one slice of that new buffer
