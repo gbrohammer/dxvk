@@ -128,14 +128,35 @@ namespace dxvk {
   void DxvkSubmissionQueue::submitCmdLists() {
     env::setThreadName("dxvk-submit");
 
+    // Number of times to run allocator tasks after the last submission even if
+    // there is no unused memory yet, since caches only return it after a while.
+    constexpr uint32_t MinIdleTaskCount = 30u;
+
+    uint32_t idleTaskCount = 0u;
+    bool hasIdleTasks = false;
+
     while (!m_stopped.load()) {
       DxvkSubmitEntry entry;
 
       { std::unique_lock<dxvk::mutex> lock(m_mutex);
 
-        m_appendCond.wait(lock, [this] {
+        auto hasWork = [this] {
           return m_stopped.load() || !m_submitQueue.empty();
-        });
+        };
+
+        // If the app stops submitting work, keep running allocator tasks until
+        // all unused memory is freed. Otherwise, a device that is only used
+        // occasionally would hold on to it indefinitely.
+        while (hasIdleTasks && !m_appendCond.wait_for(lock, std::chrono::seconds(1u), hasWork)) {
+          lock.unlock();
+
+          hasIdleTasks = m_device->m_objects.memoryManager().performTimedTasks()
+            || ++idleTaskCount < MinIdleTaskCount;
+
+          lock.lock();
+        }
+
+        m_appendCond.wait(lock, hasWork);
 
         if (m_stopped.load())
           return;
@@ -196,6 +217,9 @@ namespace dxvk {
       // Good time to invoke allocator tasks now since we
       // expect this to get called somewhat periodically.
       m_device->m_objects.memoryManager().performTimedTasks();
+
+      idleTaskCount = 0u;
+      hasIdleTasks = true;
     }
   }
   

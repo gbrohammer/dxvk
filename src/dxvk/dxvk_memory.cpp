@@ -2881,7 +2881,7 @@ namespace dxvk {
   }
 
 
-  void DxvkMemoryAllocator::performTimedTasks() {
+  bool DxvkMemoryAllocator::performTimedTasks() {
     static constexpr auto Interval = std::chrono::milliseconds(500u);
 
     // This function shouldn't be called concurrently, so checking and
@@ -2890,7 +2890,7 @@ namespace dxvk {
 
     if (m_taskDeadline != high_resolution_clock::time_point()
      && m_taskDeadline > currentTime)
-      return;
+      return true;
 
     if (m_taskDeadline == high_resolution_clock::time_point()
      || m_taskDeadline + Interval <= currentTime)
@@ -2900,6 +2900,17 @@ namespace dxvk {
 
     std::unique_lock lock(m_mutex);
     performTimedTasksLocked(currentTime);
+
+    for (uint32_t i = 0; i < m_memTypeCount; i++) {
+      for (auto pool : { &m_memTypes[i].devicePool, &m_memTypes[i].mappedPool }) {
+        for (uint32_t j = 0; j < pool->chunks.size(); j++) {
+          if (pool->chunks[j].memory.memory && !pool->pageAllocator.pagesUsed(j))
+            return true;
+        }
+      }
+    }
+
+    return false;
   }
 
 
