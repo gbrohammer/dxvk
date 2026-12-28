@@ -817,12 +817,6 @@ namespace dxvk {
 
       type.devicePool.maxChunkSize = determineMaxChunkSize(type, false);
       type.mappedPool.maxChunkSize = determineMaxChunkSize(type, true);
-
-      // Uncached system memory is going to be used for large temporary allocations
-      // during resource creation. Account for that by always using full-sized chunks.
-      if ((type.properties.propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)
-       && !(type.properties.propertyFlags & (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)))
-        type.mappedPool.nextChunkSize = type.mappedPool.maxChunkSize;
     }
 
     determineMemoryTypesWithPropertyFlags();
@@ -944,6 +938,15 @@ namespace dxvk {
           // generally keep multiple chunks of these types around anyway.
           minResourcesPerChunk = 1u;
         }
+      }
+
+      // Do not create a chunk that is large compared to the memory in use for
+      // a single large resource either: with few resources, most of it would
+      // stay empty, and processes may use many devices with few resources each.
+      // Mapped memory is left alone since it is allocated and freed frequently.
+      if (!(allocationInfo.properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+        maxChunkSize = std::min(maxChunkSize, std::max(selectedPool.nextChunkSize,
+          type.stats.memoryAllocated / 4u));
       }
 
       if (size * minResourcesPerChunk > maxChunkSize) {
