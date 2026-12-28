@@ -155,7 +155,7 @@ namespace dxvk {
    */
   struct DxvkMemoryPool {
     constexpr static VkDeviceSize MaxChunkSize = DxvkPageAllocator::MaxChunkSize;
-    constexpr static VkDeviceSize MinChunkSize = MaxChunkSize / 64u;
+    constexpr static VkDeviceSize MinChunkSize = MaxChunkSize / 256u;
 
     /// Backing storage for allocated memory chunks
     std::vector<DxvkMemoryChunk> chunks;
@@ -1469,8 +1469,10 @@ namespace dxvk {
      * Intended to be called periodically by a worker thread in order
      * to initiate defragmentation, clean up the allocation cache and
      * free unused memory.
+     * \returns \c true if there is unused memory left that a
+     *    subsequent call may free.
      */
-    void performTimedTasks();
+    bool performTimedTasks();
 
     /**
      * \brief Polls relocation list
