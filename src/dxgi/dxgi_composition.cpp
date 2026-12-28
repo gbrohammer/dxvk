@@ -192,6 +192,7 @@ namespace dxvk {
 
   void DxgiCompositionSwapChain::ReleaseTarget() {
     m_target = nullptr;
+    m_targetPresenter = nullptr;
     m_lastPlacement[0] = -1;
 
     if (m_alphaWindow) {
@@ -242,6 +243,8 @@ namespace dxvk {
         return hr;
       }
 
+      m_target->QueryInterface(__uuidof(IDXGIVkSwapChain4), reinterpret_cast<void**>(&m_targetPresenter));
+
       m_targetWidth  = width;
       m_targetHeight = height;
     } else if (width != m_targetWidth || height != m_targetHeight) {
@@ -268,14 +271,6 @@ namespace dxvk {
     if ((m_matrix._11 != 1.0f || m_matrix._22 != 1.0f) && !std::exchange(m_warnedScale, true))
       Logger::warn("DXGI: Composition swap chain: Scaling transform not shown");
 
-    Com<ID3D11Texture2D> target;
-
-    if (FAILED(m_target->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&target))))
-      return S_OK;
-
-    Com<ID3D11DeviceContext> context;
-    m_device->GetImmediateContext(&context);
-
     UINT srcWidth  = m_sourceWidth  ? m_sourceWidth  : m_desc.Width;
     UINT srcHeight = m_sourceHeight ? m_sourceHeight : m_desc.Height;
 
@@ -294,20 +289,34 @@ namespace dxvk {
       && box.right  - box.left >= m_targetWidth
       && box.bottom - box.top  >= m_targetHeight;
 
-    // The rest of the window shows nothing of this visual
-    if (!covers) {
-      Com<ID3D11RenderTargetView> rtv;
+    // If the buffer is exactly what the window shows, which is by far the most
+    // common case, present it directly instead of going through a back buffer.
+    bool direct = covers && !box.left && !box.top
+      && m_desc.Width == m_targetWidth && m_desc.Height == m_targetHeight
+      && m_targetPresenter && SUCCEEDED(m_targetPresenter->SetPresentSource(m_buffer.ptr()));
 
-      if (SUCCEEDED(m_device->CreateRenderTargetView(target.ptr(), nullptr, &rtv))) {
-        const FLOAT clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-        context->ClearRenderTargetView(rtv.ptr(), clear);
+    if (!direct) {
+      Com<ID3D11Texture2D> target;
+
+      if (FAILED(m_target->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&target))))
+        return S_OK;
+
+      Com<ID3D11DeviceContext> context;
+      m_device->GetImmediateContext(&context);
+
+      // The rest of the window shows nothing of this visual
+      if (!covers) {
+        Com<ID3D11RenderTargetView> rtv;
+
+        if (SUCCEEDED(m_device->CreateRenderTargetView(target.ptr(), nullptr, &rtv))) {
+          const FLOAT clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+          context->ClearRenderTargetView(rtv.ptr(), clear);
+        }
       }
+
+      if (box.right > box.left && box.bottom > box.top)
+        context->CopySubresourceRegion(target.ptr(), 0, UINT(dstX), UINT(dstY), 0, m_buffer.ptr(), 0, &box);
     }
-
-    if (box.right > box.left && box.bottom > box.top)
-      context->CopySubresourceRegion(target.ptr(), 0, UINT(dstX), UINT(dstY), 0, m_buffer.ptr(), 0, &box);
-
-    target = nullptr;
 
     // The frame's dirty rectangles, where it is in the target, tell the target
     // what changed, when the frame is put there as the last one was: the

@@ -71,7 +71,6 @@ namespace dxvk {
     m_frameLatencyCap(pDevice->GetOptions()->maxFrameLatency) {
     CreateFrameLatencyEvent();
     CreatePresenter();
-    CreateBackBuffers();
     CreateBlitter();
   }
 
@@ -102,7 +101,8 @@ namespace dxvk {
      || riid == __uuidof(IDXGIVkSwapChain)
      || riid == __uuidof(IDXGIVkSwapChain1)
      || riid == __uuidof(IDXGIVkSwapChain2)
-     || riid == __uuidof(IDXGIVkSwapChain3)) {
+     || riid == __uuidof(IDXGIVkSwapChain3)
+     || riid == __uuidof(IDXGIVkSwapChain4)) {
       *ppvObject = ref(this);
       return S_OK;
     }
@@ -142,6 +142,11 @@ namespace dxvk {
           REFIID                    riid,
           void**                    ppBuffer) {
     InitReturnPtr(ppBuffer);
+
+    // Create back buffers on demand since there may be large images
+    // that are never used, see SetPresentSource.
+    if (m_backBuffers.empty())
+      CreateBackBuffers();
 
     if (BufferId >= m_backBuffers.size()) {
       Logger::err("D3D11: GetImage: Invalid buffer ID");
@@ -187,7 +192,8 @@ namespace dxvk {
       m_presenter->setSurfaceExtent({ pDesc->Width, pDesc->Height });
 
     m_desc = *pDesc;
-    CreateBackBuffers();
+    m_presentSource = nullptr;
+    DestroyBackBuffers();
     return S_OK;
   }
 
@@ -376,6 +382,32 @@ namespace dxvk {
   }
 
 
+  HRESULT STDMETHODCALLTYPE D3D11SwapChain::SetPresentSource(
+          IUnknown*                 pTexture) {
+    m_presentSource = nullptr;
+
+    Com<ID3D11Texture2D> texture;
+
+    if (!pTexture || FAILED(pTexture->QueryInterface(__uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&texture))))
+      return E_INVALIDARG;
+
+    D3D11_TEXTURE2D_DESC desc = { };
+    texture->GetDesc(&desc);
+
+    if (desc.Width != m_desc.Width || desc.Height != m_desc.Height || desc.SampleDesc.Count != 1u)
+      return E_INVALIDARG;
+
+    Com<ID3D11Device> device;
+    texture->GetDevice(&device);
+
+    if (device.ptr() != static_cast<ID3D11Device*>(m_parent))
+      return E_INVALIDARG;
+
+    m_presentSource = std::move(texture);
+    return S_OK;
+  }
+
+
   HRESULT D3D11SwapChain::LatencySleep() {
     m_presenter->latencySleep();
     return S_OK;
@@ -421,28 +453,19 @@ namespace dxvk {
   }
 
 
-  Rc<DxvkImageView> D3D11SwapChain::GetBackBufferView(bool Repeat) {
-    Rc<DxvkImage> image = GetCommonTexture(m_backBuffers[0].ptr())->GetImage();
+  Rc<DxvkImage> D3D11SwapChain::GetPresentImage(ID3D11Texture2D* pSource, bool Repeat) const {
+    if (pSource)
+      return GetCommonTexture(pSource)->GetImage();
+
+    if (m_compositionBuffer)
+      return m_compositionBuffer;
 
     // The frame presented last: after the rotation that followed its
     // present, it is in the last back buffer.
     if (Repeat && m_backBuffers.size() > 1u)
-      image = GetCommonTexture(m_backBuffers.back().ptr())->GetImage();
+      return GetCommonTexture(m_backBuffers.back().ptr())->GetImage();
 
-    if (m_compositionBuffer)
-      image = m_compositionBuffer;
-
-    DxvkImageViewKey key;
-    key.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    key.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
-    key.format = image->info().format;
-    key.aspects = VK_IMAGE_ASPECT_COLOR_BIT;
-    key.mipIndex = 0u;
-    key.mipCount = 1u;
-    key.layerIndex = 0u;
-    key.layerCount = 1u;
-
-    return image->createView(key);
+    return GetCommonTexture(m_backBuffers[0].ptr())->GetImage();
   }
 
 
@@ -453,6 +476,15 @@ namespace dxvk {
     // Flush pending rendering commands before
     auto immediateContext = m_parent->GetContext();
     auto immediateContextLock = immediateContext->LockContext();
+
+    Com<ID3D11Texture2D> presentSource = std::move(m_presentSource);
+    m_presentSource = nullptr;
+
+    // Frames from another texture do not need the back buffers
+    if (presentSource != nullptr)
+      DestroyBackBuffers();
+    else if (m_backBuffers.empty())
+      CreateBackBuffers();
 
     immediateContext->EndFrame();
     immediateContext->ExecuteFlush(GpuFlushType::ExplicitFlush,
@@ -506,7 +538,9 @@ namespace dxvk {
     DirtyRectList dirtyRects;
 
     if (incrementalPresent) {
-      CompositeIncrementalPresent(immediateContext, pPresentParameters);
+      // The present source always holds the complete frame
+      if (presentSource == nullptr)
+        CompositeIncrementalPresent(immediateContext, pPresentParameters);
 
       // Redraw everything if the HUD is active since we don't
       // keep track of the exact screen areas there. Likewise,
@@ -548,7 +582,7 @@ namespace dxvk {
       cBlitter        = m_blitter,
       cHud            = m_hud,
       cBackBuffer     = backBuffer->createView(viewInfo),
-      cSwapImage      = GetBackBufferView(repeat),
+      cSwapImage      = GetPresentImage(presentSource.ptr(), repeat),
       cSync           = sync,
       cPresenter      = m_presenter,
       cColorSpace     = m_colorSpace,
@@ -563,19 +597,40 @@ namespace dxvk {
         cHud->update(*cPresenter);
 
       // Update back buffer color space as necessary
-      if (cSwapImage->image()->info().colorSpace != cColorSpace) {
+      if (cSwapImage->info().colorSpace != cColorSpace) {
         DxvkImageUsageInfo usage = { };
         usage.colorSpace = cColorSpace;
 
-        ctx->ensureImageCompatibility(cSwapImage->image(), usage);
+        ctx->ensureImageCompatibility(cSwapImage, usage);
       }
+
+      // Unlike back buffers, other textures may not be shader readable
+      if (!(cSwapImage->info().usage & VK_IMAGE_USAGE_SAMPLED_BIT)) {
+        DxvkImageUsageInfo usage = { };
+        usage.usage = VK_IMAGE_USAGE_SAMPLED_BIT;
+        usage.stages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        usage.access = VK_ACCESS_SHADER_READ_BIT;
+        usage.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        ctx->ensureImageCompatibility(cSwapImage, usage);
+      }
+
+      DxvkImageViewKey srcViewInfo = { };
+      srcViewInfo.viewType   = VK_IMAGE_VIEW_TYPE_2D;
+      srcViewInfo.usage      = VK_IMAGE_USAGE_SAMPLED_BIT;
+      srcViewInfo.format     = cSwapImage->info().format;
+      srcViewInfo.aspects    = VK_IMAGE_ASPECT_COLOR_BIT;
+      srcViewInfo.mipIndex   = 0u;
+      srcViewInfo.mipCount   = 1u;
+      srcViewInfo.layerIndex = 0u;
+      srcViewInfo.layerCount = 1u;
 
       // Blit the D3D back buffer onto the actual Vulkan
       // swap chain and render the HUD if we have one.
       auto contextObjects = ctx->beginExternalRendering();
 
       cBlitter->present(contextObjects, cHud, cClearColor,
-        cBackBuffer, cDstRect, cSwapImage, cSrcRect);
+        cBackBuffer, cDstRect, cSwapImage->createView(srcViewInfo), cSrcRect);
 
       // Submit current command list and present
       ctx->endFrame();
@@ -645,13 +700,18 @@ namespace dxvk {
   }
 
 
-  void D3D11SwapChain::CreateBackBuffers() {
-    // Explicitly destroy current swap image before
-    // creating a new one to free up resources
+  void D3D11SwapChain::DestroyBackBuffers() {
     m_backBuffers.clear();
 
     m_compositionBuffer = nullptr;
     m_compositionScroll = nullptr;
+  }
+
+
+  void D3D11SwapChain::CreateBackBuffers() {
+    // Explicitly destroy current swap image before
+    // creating a new one to free up resources
+    DestroyBackBuffers();
 
     bool sequential = m_desc.SwapEffect == DXGI_SWAP_EFFECT_SEQUENTIAL ||
                       m_desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
@@ -866,18 +926,13 @@ namespace dxvk {
 
       m_compositionBuffer = m_device->createImage(imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
 
-      // Create another image that we can render the scroll region to
-      imageInfo.debugName = "Composition (Scroll)";
-      m_compositionScroll = m_device->createImage(imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-
       // Create internal images for incremental presentation. If this is the
       // first frame to use incremental present, then we know for sure that
       // the last back buffer contains the full contents last presented, so
       // simply copy the last back buffer to it.
       pContext->EmitCs([
         cPrevImage    = GetCommonTexture(m_backBuffers.back().ptr())->GetImage(),
-        cCurrImage    = m_compositionBuffer,
-        cScrollImage  = m_compositionScroll
+        cCurrImage    = m_compositionBuffer
       ] (DxvkContext* ctx) {
         VkExtent3D extent = cCurrImage->info().extent;
 
@@ -885,7 +940,6 @@ namespace dxvk {
         subresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         subresource.layerCount = 1u;
 
-        ctx->initImage(cScrollImage, VK_IMAGE_LAYOUT_UNDEFINED);
         ctx->initImage(cCurrImage, VK_IMAGE_LAYOUT_UNDEFINED);
         ctx->copyImage(cCurrImage, subresource, VkOffset3D(),
           cPrevImage, subresource, VkOffset3D(), extent);
@@ -945,6 +999,19 @@ namespace dxvk {
       scroll = pPresentParameters->pScrollRect->right > pPresentParameters->pScrollRect->left
             && pPresentParameters->pScrollRect->bottom > pPresentParameters->pScrollRect->top
             && (pPresentParameters->pScrollOffset->x || pPresentParameters->pScrollOffset->y);
+    }
+
+    if (scroll && !m_compositionScroll) {
+      // Create another image that we can render the scroll region to
+      DxvkImageCreateInfo imageInfo = m_compositionBuffer->info();
+      imageInfo.debugName = "Composition (Scroll)";
+      m_compositionScroll = m_device->createImage(imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+
+      pContext->EmitCs([
+        cScrollImage  = m_compositionScroll
+      ] (DxvkContext* ctx) {
+        ctx->initImage(cScrollImage, VK_IMAGE_LAYOUT_UNDEFINED);
+      });
     }
 
     if (scroll) {

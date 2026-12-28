@@ -13,7 +13,7 @@ namespace dxvk {
   class D3D11Device;
   class D3D11DXGIDevice;
 
-  class D3D11SwapChain : public ComObject<IDXGIVkSwapChain3> {
+  class D3D11SwapChain : public ComObject<IDXGIVkSwapChain4> {
     constexpr static uint32_t DefaultFrameLatency = 1;
   public:
 
@@ -95,6 +95,9 @@ namespace dxvk {
     HRESULT STDMETHODCALLTYPE SetRotation(
             DXGI_MODE_ROTATION        Rotation);
 
+    HRESULT STDMETHODCALLTYPE SetPresentSource(
+            IUnknown*                 pTexture);
+
     HRESULT LatencySleep();
 
     HRESULT SetLatencySleepMode(
@@ -140,6 +143,9 @@ namespace dxvk {
 
     small_vector<Com<D3D11Texture2D, false>, 4> m_backBuffers;
 
+    // Texture to present next instead of the back buffer
+    Com<ID3D11Texture2D>      m_presentSource;
+
     Rc<DxvkImage>             m_compositionBuffer;
     Rc<DxvkImage>             m_compositionScroll;
 
@@ -159,7 +165,7 @@ namespace dxvk {
 
     double                    m_targetFrameRate = 0.0;
 
-    Rc<DxvkImageView> GetBackBufferView(bool Repeat);
+    Rc<DxvkImage> GetPresentImage(ID3D11Texture2D* pSource, bool Repeat) const;
 
     HRESULT PresentImage(
             UINT                      SyncInterval,
@@ -173,6 +179,8 @@ namespace dxvk {
     void CreatePresenter();
 
     void CreateBackBuffers();
+
+    void DestroyBackBuffers();
 
     void CreateBlitter();
 

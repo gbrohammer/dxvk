@@ -116,6 +116,10 @@ namespace dxvk {
       return S_OK;
     }
 
+    // Private interface used by composition swap chains
+    if (riid == __uuidof(IDXGIVkSwapChain4))
+      return m_presenter->QueryInterface(riid, ppvObject);
+
     if (riid == __uuidof(ID3DDestructionNotifier)) {
       *ppvObject = ref(&m_destructionNotifier);
       return S_OK;
