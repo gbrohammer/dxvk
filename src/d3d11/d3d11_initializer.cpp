@@ -344,6 +344,19 @@ namespace dxvk {
     }
 
     // If a keyed mutex is used, initialize that to the correct state as well.
+    // The interface's ReleaseSync flushes the immediate context, which is only
+    // thread-safe on multithread-protected devices, whereas resources may always
+    // be created on any thread. All work on the new image has completed already.
+    if (pResource->HasImage()) {
+      auto imageMutex = pResource->GetImage()->getKeyedMutex();
+
+      if (imageMutex) {
+        imageMutex->AcquireSync(0, 0);
+        imageMutex->ReleaseSync(0);
+        return;
+      }
+    }
+
     Com<IDXGIKeyedMutex> keyedMutex;
 
     if (SUCCEEDED(pResource->GetInterface()->QueryInterface(
