@@ -79,6 +79,15 @@ namespace dxvk {
   }
 
 
+  void Presenter::waitForPendingPresent() {
+    std::unique_lock lock(m_surfaceMutex);
+
+    m_surfaceCond.wait(lock, [this] {
+      return !m_presentPending || m_device->getDeviceStatus() < 0;
+    });
+  }
+
+
   VkResult Presenter::acquireNextImage(PresenterSync& sync, Rc<DxvkImage>& image) {
     std::unique_lock lock(m_surfaceMutex);
 

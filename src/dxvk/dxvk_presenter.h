@@ -178,6 +178,14 @@ namespace dxvk {
     VkResult checkSwapChainStatus();
 
     /**
+     * \brief Waits until the last frame has been handed to the window system
+     *
+     * Another image can only be acquired after that. Allows
+     * callers to wait before they take locks for a present.
+     */
+    void waitForPendingPresent();
+
+    /**
      * \brief Acquires next image
      *
      * Tries to acquire an image from the underlying Vulkan

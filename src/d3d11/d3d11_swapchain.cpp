@@ -473,6 +473,11 @@ namespace dxvk {
             UINT                      SyncInterval,
             UINT                      PresentFlags,
       const DXGI_PRESENT_PARAMETERS*  pPresentParameters) {
+    // Acquiring an image waits for the previous frame, which may take until
+    // the next vertical blank. Do not keep other threads from using the
+    // context during that time.
+    m_presenter->waitForPendingPresent();
+
     // Flush pending rendering commands before
     auto immediateContext = m_parent->GetContext();
     auto immediateContextLock = immediateContext->LockContext();
